@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.DS_Store
+sgx_gpu
+sgx_gpu_debug
+sgx_cpu
+make.out
+*.out
+reports/

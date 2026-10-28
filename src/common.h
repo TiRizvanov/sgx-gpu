@@ -1,0 +1,38 @@
+// Definitions shared by the CPU and the GPU code. The headers that include
+// this file compile with g++ (CPU build) and with nvcc (GPU build), so the
+// integral code is written once and runs on both.
+#pragma once
+
+#ifdef __CUDACC__
+#define HOST_DEVICE __host__ __device__
+#else
+#define HOST_DEVICE
+#endif
+
+constexpr double PI = 3.14159265358979323846;
+
+// Highest angular momentum of a shell: 0 = s, 1 = p, 2 = d.
+constexpr int LMAX = 2;
+
+// Number of Cartesian functions in a shell: 1 for s, 3 for p, 6 for d.
+HOST_DEVICE constexpr int ncart(int l) { return (l + 1) * (l + 2) / 2; }
+
+constexpr int MAX_CART = ncart(LMAX);
+
+// A shell is a group of basis functions on one atom that share exponents
+// and coefficients and differ only in the polynomial x^lx y^ly z^lz with
+// lx + ly + lz = l. See docs/problem.md.
+struct Shell {
+    int l;             // angular momentum
+    int nprim;         // number of primitive Gaussians
+    int prim_offset;   // first primitive in the exponent/coefficient arrays
+    int ao_offset;     // index of the first basis function of this shell
+    double center[3];  // atom position, bohr
+};
+
+// A pair of shells (i >= j). The pair potential is symmetric, so each
+// unordered pair is computed once and contributes to both shells.
+struct ShellPair {
+    int i;
+    int j;
+};
