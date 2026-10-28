@@ -1,0 +1,15 @@
+# Written by tools/export_system.py. Units: bohr and hartree.
+# exchange_energy_* = -1/4 Tr(P K); pyscf_sgx_check = max |K_ref - K from pyscf.sgx|
+name water1_sto3g
+basis sto-3g
+natoms 3
+nao 7
+nshells 5
+nprims 15
+ngrid 9434
+grid_level 2
+e_rhf -74.963023138463
+exchange_energy_exact -9.104250342948
+exchange_energy_sgx -9.104249971204
+pyscf_sgx_check 1.776e-14
+pyscf_version 2.15.0
