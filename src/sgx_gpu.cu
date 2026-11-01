@@ -1,0 +1,219 @@
+// GPU pipeline and driver. Steps 1, 2 and 4 are here; step 3 is in
+// contract_potential.cu.
+// Usage: sgx_gpu <system dir> [--repeat N] [--tol X]
+// Run it on a GPU node, e.g. srun --gres=gpu:1 ./sgx_gpu data/water16_631gs
+
+#include "sgx_gpu.h"
+
+#include <chrono>
+#include <vector>
+
+#include <cublas_v2.h>
+
+#include "basis.h"
+#include "harness.h"
+#include "system.h"
+
+#define CUBLAS_CHECK(call) \
+    do { \
+        cublasStatus_t status = (call); \
+        if (status != CUBLAS_STATUS_SUCCESS) { \
+            fprintf(stderr, "cuBLAS error at %s:%d: status %d\n", __FILE__, __LINE__, \
+                    (int)status); \
+            exit(EXIT_FAILURE); \
+        } \
+    } while (0)
+
+constexpr int THREADS_PER_BLOCK = 256;
+
+// Step 1: X[g][mu] = phi_mu(r_g), one thread per grid point.
+__global__ void eval_basis_kernel(const Shell *shells, int nshells, const double *exponents,
+                                  const double *coefficients, const double *grid, int ngrid,
+                                  int nao, double *X)
+{
+    const int g = blockIdx.x * blockDim.x + threadIdx.x;
+    if (g >= ngrid)
+        return;
+
+    const double r[3] = {grid[4 * (size_t)g], grid[4 * (size_t)g + 1], grid[4 * (size_t)g + 2]};
+    for (int s = 0; s < nshells; ++s)
+        eval_shell(shells[s], exponents, coefficients, r, &X[(size_t)g * nao + shells[s].ao_offset]);
+}
+
+// Step 2, second half: F[g][sigma] *= w_g, one thread per element.
+__global__ void scale_rows_kernel(double *F, const double *grid, int ngrid, int nao)
+{
+    const size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= (size_t)ngrid * nao)
+        return;
+    F[idx] *= grid[4 * (idx / nao) + 3];
+}
+
+template <typename T>
+static T *to_device(const std::vector<T> &h_values)
+{
+    T *d_values = nullptr;
+    CUDA_CHECK(cudaMalloc((void **)&d_values, h_values.size() * sizeof(T)));
+    CUDA_CHECK(cudaMemcpy(d_values, h_values.data(), h_values.size() * sizeof(T), cudaMemcpyHostToDevice));
+    return d_values;
+}
+
+// Copies basis, grid and shell pairs to the GPU and allocates the work
+// arrays. Done once per system: in an SCF calculation only the density
+// matrix changes between K builds.
+static DeviceData upload_system(const System &sys, const std::vector<ShellPair> &pairs)
+{
+    DeviceData gpu;
+    gpu.nao = sys.nao;
+    gpu.ngrid = sys.ngrid;
+    gpu.nshells = (int)sys.shells.size();
+    gpu.npairs = (int)pairs.size();
+    gpu.d_shells = to_device(sys.shells);
+    gpu.d_exponents = to_device(sys.exponents);
+    gpu.d_coefficients = to_device(sys.coefficients);
+    gpu.d_pairs = to_device(pairs);
+    gpu.d_grid = to_device(sys.grid);
+
+    const size_t grid_bytes = (size_t)gpu.ngrid * gpu.nao * sizeof(double);
+    const size_t k_bytes = (size_t)gpu.nao * gpu.nao * sizeof(double);
+    CUDA_CHECK(cudaMalloc((void **)&gpu.d_density, k_bytes));
+    CUDA_CHECK(cudaMalloc((void **)&gpu.d_X, grid_bytes));
+    CUDA_CHECK(cudaMalloc((void **)&gpu.d_F, grid_bytes));
+    CUDA_CHECK(cudaMalloc((void **)&gpu.d_G, grid_bytes));
+    CUDA_CHECK(cudaMalloc((void **)&gpu.d_K, k_bytes));
+    return gpu;
+}
+
+static void free_device(DeviceData &gpu)
+{
+    CUDA_CHECK(cudaFree(gpu.d_shells));
+    CUDA_CHECK(cudaFree(gpu.d_exponents));
+    CUDA_CHECK(cudaFree(gpu.d_coefficients));
+    CUDA_CHECK(cudaFree(gpu.d_pairs));
+    CUDA_CHECK(cudaFree(gpu.d_grid));
+    CUDA_CHECK(cudaFree(gpu.d_density));
+    CUDA_CHECK(cudaFree(gpu.d_X));
+    CUDA_CHECK(cudaFree(gpu.d_F));
+    CUDA_CHECK(cudaFree(gpu.d_G));
+    CUDA_CHECK(cudaFree(gpu.d_K));
+}
+
+static double elapsed_ms(cudaEvent_t from, cudaEvent_t to)
+{
+    float ms = 0.0f;
+    CUDA_CHECK(cudaEventElapsedTime(&ms, from, to));
+    return ms;
+}
+
+// One K build: upload P, steps 1 to 4, download K. Timed with CUDA events.
+// K is symmetrized on the host after the timed region.
+static StepTimes sgx_gpu(const System &sys, DeviceData &gpu, cublasHandle_t cublas, std::vector<double> &h_K)
+{
+    const int nao = gpu.nao;
+    const int ngrid = gpu.ngrid;
+    const size_t grid_elements = (size_t)ngrid * nao;
+    const size_t k_bytes = (size_t)nao * nao * sizeof(double);
+    const double one = 1.0;
+    const double zero = 0.0;
+
+    // start, after upload, after steps 1 to 4, after download
+    cudaEvent_t events[7];
+    for (cudaEvent_t &event : events)
+        CUDA_CHECK(cudaEventCreate(&event));
+
+    CUDA_CHECK(cudaEventRecord(events[0]));
+    CUDA_CHECK(cudaMemcpy(gpu.d_density, sys.density.data(), k_bytes, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaEventRecord(events[1]));
+
+    // Step 1
+    eval_basis_kernel<<<(ngrid + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK, THREADS_PER_BLOCK>>>(
+        gpu.d_shells, gpu.nshells, gpu.d_exponents, gpu.d_coefficients, gpu.d_grid, ngrid, nao, gpu.d_X);
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaEventRecord(events[2]));
+
+    // Step 2: F = X P, then row g times w_g.
+    // cuBLAS is column-major, and a row-major m x n array read as column-major
+    // is its n x m transpose. So the row-major product F = X P is computed as
+    // the column-major product F^T = P^T X^T of the same buffers.
+    CUBLAS_CHECK(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_N, nao, ngrid, nao, &one, gpu.d_density, nao,
+                            gpu.d_X, nao, &zero, gpu.d_F, nao));
+    scale_rows_kernel<<<(grid_elements + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK, THREADS_PER_BLOCK>>>(
+        gpu.d_F, gpu.d_grid, ngrid, nao);
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaEventRecord(events[3]));
+
+    // Step 3
+    CUDA_CHECK(cudaMemset(gpu.d_G, 0, grid_elements * sizeof(double)));
+    contract_potential(gpu);
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaEventRecord(events[4]));
+
+    // Step 4: row-major K = X^T G is the column-major product K^T = G^T X,
+    // where G^T is the column-major view of the G buffer and X comes from the
+    // X buffer with a transpose.
+    CUBLAS_CHECK(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, nao, nao, ngrid, &one, gpu.d_G, nao, gpu.d_X,
+                            nao, &zero, gpu.d_K, nao));
+    CUDA_CHECK(cudaEventRecord(events[5]));
+
+    h_K.resize((size_t)nao * nao);
+    CUDA_CHECK(cudaMemcpy(h_K.data(), gpu.d_K, k_bytes, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaEventRecord(events[6]));
+    CUDA_CHECK(cudaEventSynchronize(events[6]));
+    symmetrize(h_K, nao);
+
+    StepTimes times;
+    times.upload = elapsed_ms(events[0], events[1]);
+    times.eval_basis = elapsed_ms(events[1], events[2]);
+    times.apply_density = elapsed_ms(events[2], events[3]);
+    times.contract_potential = elapsed_ms(events[3], events[4]);
+    times.build_k = elapsed_ms(events[4], events[5]);
+    times.download = elapsed_ms(events[5], events[6]);
+    times.total = elapsed_ms(events[0], events[6]);
+
+    for (cudaEvent_t &event : events)
+        CUDA_CHECK(cudaEventDestroy(event));
+    return times;
+}
+
+int main(int argc, char **argv)
+{
+    Options opt = parse_options(argc, argv, 3);
+
+    System sys;
+    load_system(opt.dir, sys);
+    std::vector<ShellPair> pairs = make_shell_pairs((int)sys.shells.size());
+    print_system(sys, (int)pairs.size());
+
+    cudaDeviceProp prop;
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
+    printf("device %s (sm_%d%d)\n", prop.name, prop.major, prop.minor);
+
+    const auto setup_start = std::chrono::steady_clock::now();
+    DeviceData gpu = upload_system(sys, pairs);
+    cublasHandle_t cublas;
+    CUBLAS_CHECK(cublasCreate(&cublas));
+    const double setup_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - setup_start).count();
+    printf("setup (upload basis and grid, allocate, cuBLAS handle): %.1f ms; X, F, G use 3 x %.1f MB\n",
+           setup_ms, (double)sys.ngrid * sys.nao * sizeof(double) / 1e6);
+
+    std::vector<double> h_K;
+    std::vector<StepTimes> runs;
+    for (int run = 0; run < opt.repeats; ++run) {
+        runs.push_back(sgx_gpu(sys, gpu, cublas, h_K));
+        // Check outside the timed region, before the next build overwrites h_K.
+        if (!check_result(sys, h_K, opt.tolerance, false).pass) {
+            fprintf(stderr, "Correctness check failed on run %d of %d\n", run + 1, opt.repeats);
+            break;
+        }
+    }
+
+    StepTimes median = median_run(runs);
+    print_times(median, (int)runs.size());
+    CheckResult check = check_result(sys, h_K, opt.tolerance);
+    print_result_line(sys, median, check);
+
+    CUBLAS_CHECK(cublasDestroy(cublas));
+    free_device(gpu);
+    return check.pass ? 0 : 1;
+}
