@@ -4,6 +4,7 @@
 #   make sgx_gpu_debug    -G -g build for cuda-gdb and compute-sanitizer (never time it)
 #   make sgx_cpu          CPU reference with OpenMP
 #   make test             sgx_cpu on the three small systems: a quick check without a GPU
+#   make test-regressions  driver and batch-script checks (Python 3, no GPU needed)
 #   make clean
 
 SHELL := /bin/bash -o pipefail
@@ -27,7 +28,7 @@ HOST_SRC = src/system.cpp src/harness.cpp
 GPU_SRC = src/sgx_gpu.cu src/contract_potential.cu
 SMALL_SYSTEMS = data/water1_sto3g data/water1_631gs data/water4_631gs
 
-.PHONY: test clean
+.PHONY: test test-regressions clean
 
 sgx_gpu: $(GPU_SRC) $(HOST_SRC) $(HEADERS)
 	$(NVCC) $(NVCCFLAGS) $(GPU_SRC) $(HOST_SRC) -lcublas -o $@ 2>&1 | tee make.out
@@ -40,6 +41,9 @@ sgx_cpu: src/sgx_cpu.cpp $(HOST_SRC) $(HEADERS)
 
 test: sgx_cpu
 	for d in $(SMALL_SYSTEMS); do ./sgx_cpu $$d | tail -n 1 || exit 1; done
+
+test-regressions:
+	CXX="$(CXX)" python3 tests/test_regressions.py
 
 clean:
 	rm -f sgx_gpu sgx_gpu_debug sgx_cpu make.out
