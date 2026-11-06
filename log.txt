@@ -1,0 +1,13 @@
+commit 0382d91ea1f7251c20cc789ef1d98120ae73046c
+CPU reference (make sgx_cpu): the four steps of docs/problem.md as plain loops, OpenMP over grid points, using the same integral headers as the GPU code; run on a course GPU node (2 x Xeon Gold 6148, 80 OpenMP threads, srun --gres=gpu:1 --cpus-per-task=80)
+references: Helgaker, Jorgensen, Olsen, Molecular Electronic-Structure Theory, sections 9.5 and 9.9 (McMurchie-Davidson integrals); PySCF 2.15 pyscf/sgx/sgx_jk.py (algorithm and grid)
+RESULT water4_631gs total_ms=754.901 step3_ms=747.248 max_err=3.73e-14 PASS
+RESULT water16_631gs total_ms=45725.371 step3_ms=45346.893 max_err=4.97e-14 PASS
+step 3 is 99.2 percent of the time on water16; test_integrals matches PySCF's basis values within 2e-16 and its pair potentials within 6e-14 (relative) on all five systems; 80 threads are 1.47x faster than 40 on water4, so hyperthreading helps; the same build on an Apple M4 laptop (10 threads) took 117 to 181 s on water16 depending on background load, so laptop numbers are not used; kept as the CPU baseline
+
+commit 0382d91ea1f7251c20cc789ef1d98120ae73046c
+GPU v1 (make): steps 1, 2 and 4 as simple kernels and cuBLAS DGEMMs, step 3 with one thread per (grid point, shell pair), blockIdx.x over tiles of 128 grid points, blockIdx.y over shell pairs, atomicAdd into G
+references: project proposal section 4 (v1); CS599 lectures Introduction to CUDA 1 and 2 (thread and block indexing) and Introduction to CUDA 3 (atomics); cuBLAS documentation (column-major cublasDgemm)
+RESULT water4_631gs total_ms=332.689 step3_ms=331.653 max_err=3.55e-14 PASS
+RESULT water16_631gs total_ms=20413.084 step3_ms=20383.043 max_err=6.04e-14 PASS
+2.2x faster than the 80-thread CPU reference on the same node for water16 (2.3x for water4), and step 3 is 99.9 percent of the time; ptxas: contract_potential_kernel uses 96 registers and a 3456-byte stack frame (the E, R and A arrays live in local memory); Nsight Compute on water4: DRAM throughput 73 percent (655 GB/s), SM throughput 5 percent, IPC 0.20, achieved occupancy 30 percent of a theoretical 31 percent; compute-sanitizer memcheck with leak check and initcheck are clean; all five systems PASS; kept as the starting point for v2
