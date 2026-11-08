@@ -27,7 +27,10 @@ struct DeviceData {
     Shell *d_shells;
     double *d_exponents;
     double *d_coefficients;
-    ShellPair *d_pairs;
+    // ShellPair *d_pairs;  // v1: every shell pair
+    ShellPair *d_pairs;     // surviving shell pairs (make_pair_data)
+    PrimPair *d_prims;      // their primitive pairs
+    double *d_hermite_E;    // E tables of the primitive pairs
     double *d_grid;     // ngrid x 4: x, y, z, weight
     double *d_density;  // nao x nao
     double *d_X;        // ngrid x nao

@@ -1,9 +1,12 @@
 #include "system.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+
+#include "pair_potential.h"
 
 static void fail(const std::string &message)
 {
@@ -106,6 +109,77 @@ std::vector<ShellPair> make_shell_pairs(int nshells)
     pairs.reserve((size_t)nshells * (nshells + 1) / 2);
     for (int i = 0; i < nshells; ++i)
         for (int j = 0; j <= i; ++j)
-            pairs.push_back({i, j});
+            // pairs.push_back({i, j});  // v1, before ShellPair had prim_offset and nprim
+            pairs.push_back({i, j, -1, 0});
     return pairs;
+}
+
+PairData make_pair_data(const System &sys, double threshold)
+{
+    PairData data;
+    const int nshells = (int)sys.shells.size();
+    for (int i = 0; i < nshells; ++i) {
+        for (int j = 0; j <= i; ++j) {
+            const Shell &sa = sys.shells[i];
+            const Shell &sb = sys.shells[j];
+            const int la = sa.l;
+            const int lb = sb.l;
+            double ab[3];
+            for (int d = 0; d < 3; ++d)
+                ab[d] = sa.center[d] - sb.center[d];
+            const double ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+
+            ShellPair pair{i, j, (int)data.prims.size(), 0};
+            for (int ip = 0; ip < sa.nprim; ++ip) {
+                const double alpha = sys.exponents[sa.prim_offset + ip];
+                const double ca = sys.coefficients[sa.prim_offset + ip];
+                for (int jp = 0; jp < sb.nprim; ++jp) {
+                    const double beta = sys.exponents[sb.prim_offset + jp];
+                    const double cb = sys.coefficients[sb.prim_offset + jp];
+                    ++data.all_prim_pairs;
+
+                    // Same expressions as shell_pair_potential, so the kept
+                    // terms are bit for bit the ones v1 computes.
+                    const double p = alpha + beta;
+                    const double mu = alpha * beta / p;
+                    const double prefactor = 2.0 * PI / p * ca * cb;
+                    if (std::fabs(prefactor) * std::exp(-mu * ab2) < threshold)
+                        continue;
+
+                    PrimPair pp;
+                    pp.p = p;
+                    pp.prefactor = prefactor;
+                    pp.e_offset = (int)data.hermite_E.size();
+                    for (int d = 0; d < 3; ++d) {
+                        pp.P[d] = (alpha * sa.center[d] + beta * sb.center[d]) / p;
+                        double E[LMAX + 1][LMAX + 1][HERMITE_DIM];
+                        hermite_coefficients(la, lb, p, mu, ab[d], pp.P[d] - sa.center[d],
+                                             pp.P[d] - sb.center[d], E);
+                        // Order must match hermite_table_index.
+                        for (int a = 0; a <= la; ++a)
+                            for (int b = 0; b <= lb; ++b)
+                                for (int t = 0; t <= la + lb; ++t)
+                                    data.hermite_E.push_back(E[a][b][t]);
+                    }
+                    data.prims.push_back(pp);
+                    ++pair.nprim;
+                }
+            }
+            ++data.all_shell_pairs;
+            if (pair.nprim > 0)
+                data.pairs.push_back(pair);
+        }
+    }
+    return data;
+}
+
+void print_pair_data(const PairData &data)
+{
+    const double bytes = data.prims.size() * sizeof(PrimPair) + data.hermite_E.size() * sizeof(double) +
+                         data.pairs.size() * sizeof(ShellPair);
+    printf("pair screening (threshold %.0e): %zu of %zu primitive pairs kept (%.1f%% dropped), "
+           "%zu of %zu shell pairs kept; pair data %.2f MB\n",
+           PRIM_PAIR_THRESHOLD, data.prims.size(), data.all_prim_pairs,
+           100.0 * (1.0 - (double)data.prims.size() / data.all_prim_pairs), data.pairs.size(),
+           data.all_shell_pairs, bytes / 1e6);
 }

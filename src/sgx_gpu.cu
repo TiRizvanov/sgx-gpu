@@ -61,17 +61,24 @@ static T *to_device(const std::vector<T> &h_values)
 // Copies basis, grid and shell pairs to the GPU and allocates the work
 // arrays. Done once per system: in an SCF calculation only the density
 // matrix changes between K builds.
-static DeviceData upload_system(const System &sys, const std::vector<ShellPair> &pairs)
+// static DeviceData upload_system(const System &sys, const std::vector<ShellPair> &pairs)  // v1
+static DeviceData upload_system(const System &sys, const PairData &pair_data)
 {
     DeviceData gpu;
     gpu.nao = sys.nao;
     gpu.ngrid = sys.ngrid;
     gpu.nshells = (int)sys.shells.size();
-    gpu.npairs = (int)pairs.size();
+    // gpu.npairs = (int)pairs.size();  // v1
+    gpu.npairs = (int)pair_data.pairs.size();
     gpu.d_shells = to_device(sys.shells);
+    // Not read by the idea 1 kernel (it uses d_prims and d_hermite_E); kept so
+    // the commented-out v1 kernel call in contract_potential.cu can be restored.
     gpu.d_exponents = to_device(sys.exponents);
     gpu.d_coefficients = to_device(sys.coefficients);
-    gpu.d_pairs = to_device(pairs);
+    // gpu.d_pairs = to_device(pairs);  // v1
+    gpu.d_pairs = to_device(pair_data.pairs);
+    gpu.d_prims = to_device(pair_data.prims);
+    gpu.d_hermite_E = to_device(pair_data.hermite_E);
     gpu.d_grid = to_device(sys.grid);
 
     const size_t grid_bytes = (size_t)gpu.ngrid * gpu.nao * sizeof(double);
@@ -90,6 +97,8 @@ static void free_device(DeviceData &gpu)
     CUDA_CHECK(cudaFree(gpu.d_exponents));
     CUDA_CHECK(cudaFree(gpu.d_coefficients));
     CUDA_CHECK(cudaFree(gpu.d_pairs));
+    CUDA_CHECK(cudaFree(gpu.d_prims));
+    CUDA_CHECK(cudaFree(gpu.d_hermite_E));
     CUDA_CHECK(cudaFree(gpu.d_grid));
     CUDA_CHECK(cudaFree(gpu.d_density));
     CUDA_CHECK(cudaFree(gpu.d_X));
@@ -181,21 +190,38 @@ int main(int argc, char **argv)
 
     System sys;
     load_system(opt.dir, sys);
-    std::vector<ShellPair> pairs = make_shell_pairs((int)sys.shells.size());
-    print_system(sys, (int)pairs.size());
+    // v1:
+    // std::vector<ShellPair> pairs = make_shell_pairs((int)sys.shells.size());
+    // print_system(sys, (int)pairs.size());
+    // Idea 1: the pair data is built once per system, outside the timed K
+    // builds (in an SCF it is reused by every iteration), so it counts as setup.
+    const auto setup_start = std::chrono::steady_clock::now();
+    PairData pair_data = make_pair_data(sys);
+    const double pair_data_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - setup_start).count();
+    print_system(sys, (int)pair_data.all_shell_pairs);
+    print_pair_data(pair_data);
 
     cudaDeviceProp prop;
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
     printf("device %s (sm_%d%d)\n", prop.name, prop.major, prop.minor);
 
-    const auto setup_start = std::chrono::steady_clock::now();
-    DeviceData gpu = upload_system(sys, pairs);
+    // const auto setup_start = std::chrono::steady_clock::now();  // v1: started here
+    // DeviceData gpu = upload_system(sys, pairs);  // v1
+    const auto upload_start = std::chrono::steady_clock::now();
+    DeviceData gpu = upload_system(sys, pair_data);
     cublasHandle_t cublas;
     CUBLAS_CHECK(cublasCreate(&cublas));
+    // const double setup_ms =
+    //     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - setup_start).count();
+    // printf("setup (upload basis and grid, allocate, cuBLAS handle): %.1f ms; X, F, G use 3 x %.1f MB\n",
+    //        setup_ms, (double)sys.ngrid * sys.nao * sizeof(double) / 1e6);
     const double setup_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - setup_start).count();
-    printf("setup (upload basis and grid, allocate, cuBLAS handle): %.1f ms; X, F, G use 3 x %.1f MB\n",
-           setup_ms, (double)sys.ngrid * sys.nao * sizeof(double) / 1e6);
+        pair_data_ms +
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - upload_start).count();
+    printf("setup (pair data %.1f ms, upload basis and grid, allocate, cuBLAS handle): %.1f ms; "
+           "X, F, G use 3 x %.1f MB\n",
+           pair_data_ms, setup_ms, (double)sys.ngrid * sys.nao * sizeof(double) / 1e6);
 
     std::vector<double> h_K;
     std::vector<StepTimes> runs;

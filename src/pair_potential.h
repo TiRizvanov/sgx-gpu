@@ -20,6 +20,16 @@
 // Hermite index t runs over 0 .. la + lb <= 2 LMAX.
 constexpr int HERMITE_DIM = 2 * LMAX + 1;
 
+// Stored Hermite tables of one primitive pair (PrimPair, make_pair_data):
+// E^x, then E^y, then E^z, each hermite_table_size(la, lb) doubles, entry
+// (i, j, t) for i <= la, j <= lb, t <= la + lb at hermite_table_index.
+HOST_DEVICE constexpr int hermite_table_size(int la, int lb) { return (la + 1) * (lb + 1) * (la + lb + 1); }
+
+HOST_DEVICE constexpr int hermite_table_index(int la, int lb, int i, int j, int t)
+{
+    return (i * (lb + 1) + j) * (la + lb + 1) + t;
+}
+
 // Hermite coefficients for one Cartesian direction, i <= la, j <= lb,
 // t <= i + j (Helgaker eqs. 9.5.6 and 9.5.7):
 //   E[0][0][0]   = exp(-mu x_ab^2)
@@ -157,6 +167,61 @@ HOST_DEVICE inline void shell_pair_potential(const Shell &sa, const Shell &sb,
                     }
                     ++a;
                 }
+            }
+        }
+    }
+}
+
+// Same result as shell_pair_potential, from the precomputed primitive pairs
+// of one shell pair (prims[0 .. nprim-1], tables in hermite_E). Only the
+// Hermite Coulomb integrals depend on C; dropped primitive pairs are absent.
+// (docs/optimization_ideas.md, idea 1)
+HOST_DEVICE inline void shell_pair_potential_precomputed(const Shell &sa, const Shell &sb,
+                                                         const PrimPair *prims, int nprim,
+                                                         const double *hermite_E, const double C[3],
+                                                         double *A)
+{
+    const int la = sa.l;
+    const int lb = sb.l;
+    const int nb = ncart(lb);
+    const int table_size = hermite_table_size(la, lb);
+    for (int k = 0; k < ncart(la) * nb; ++k)
+        A[k] = 0.0;
+
+    for (int k = 0; k < nprim; ++k) {
+        const PrimPair &pp = prims[k];
+        const double *Ex = hermite_E + pp.e_offset;
+        const double *Ey = Ex + table_size;
+        const double *Ez = Ey + table_size;
+
+        double pc[3];
+        for (int d = 0; d < 3; ++d)
+            pc[d] = pp.P[d] - C[d];
+
+        double R[HERMITE_DIM][HERMITE_DIM][HERMITE_DIM];
+        hermite_coulomb(la + lb, pp.p, pc, R);
+
+        int a = 0;
+        for (int ax = la; ax >= 0; --ax) {
+            for (int ay = la - ax; ay >= 0; --ay) {
+                const int az = la - ax - ay;
+                int b = 0;
+                for (int bx = lb; bx >= 0; --bx) {
+                    for (int by = lb - bx; by >= 0; --by) {
+                        const int bz = lb - bx - by;
+                        const double *ex = Ex + hermite_table_index(la, lb, ax, bx, 0);
+                        const double *ey = Ey + hermite_table_index(la, lb, ay, by, 0);
+                        const double *ez = Ez + hermite_table_index(la, lb, az, bz, 0);
+                        double sum = 0.0;
+                        for (int t = 0; t <= ax + bx; ++t)
+                            for (int u = 0; u <= ay + by; ++u)
+                                for (int v = 0; v <= az + bz; ++v)
+                                    sum += ex[t] * ey[u] * ez[v] * R[t][u][v];
+                        A[a * nb + b] += pp.prefactor * sum;
+                        ++b;
+                    }
+                }
+                ++a;
             }
         }
     }

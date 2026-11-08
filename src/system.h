@@ -25,5 +25,24 @@ struct System {
 // Reads data/<name>/ into sys. Prints an error and exits on any problem.
 void load_system(const std::string &dir, System &sys);
 
-// All pairs (i, j) with i >= j.
+// v1 comment, kept for reference:
+// // All pairs (i, j) with i >= j.
+// All pairs (i, j) with i >= j, every primitive pair kept (prim_offset -1).
+// Used by the CPU reference with shell_pair_potential.
 std::vector<ShellPair> make_shell_pairs(int nshells);
+
+// Shell pairs with their precomputed primitive pairs (docs/optimization_ideas.md,
+// idea 1). Primitive pairs below the threshold are dropped, and so are shell
+// pairs left with none. Used with shell_pair_potential_precomputed.
+struct PairData {
+    std::vector<ShellPair> pairs;   // surviving shell pairs, i >= j
+    std::vector<PrimPair> prims;    // their primitive pairs, by ShellPair::prim_offset
+    std::vector<double> hermite_E;  // E tables, by PrimPair::e_offset
+    size_t all_shell_pairs = 0;     // before screening
+    size_t all_prim_pairs = 0;
+};
+
+PairData make_pair_data(const System &sys, double threshold = PRIM_PAIR_THRESHOLD);
+
+// One line: how many primitive and shell pairs survived, and the table size.
+void print_pair_data(const PairData &data);
