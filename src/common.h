@@ -32,7 +32,33 @@ struct Shell {
 
 // A pair of shells (i >= j). The pair potential is symmetric, so each
 // unordered pair is computed once and contributes to both shells.
+// prim_offset and nprim select the pair's surviving primitive pairs in the
+// PrimPair array (make_pair_data in system.cpp); make_shell_pairs, which
+// keeps every primitive pair, leaves them at -1 and 0.
 struct ShellPair {
     int i;
     int j;
+    int prim_offset;
+    int nprim;
 };
+
+// Everything about one pair of primitive Gaussians (alpha on shell i, beta on
+// shell j) that does not depend on the grid point, computed once on the host
+// (docs/optimization_ideas.md, idea 1):
+//   p = alpha + beta, P = (alpha A + beta B) / p,
+//   prefactor = c_alpha c_beta 2 pi / p,
+// and the Hermite tables E^x, E^y, E^z, stored at e_offset in a separate
+// array (layout: hermite_table_index in pair_potential.h).
+struct PrimPair {
+    double P[3];
+    double p;
+    double prefactor;
+    int e_offset;
+};
+
+// make_pair_data keeps a primitive pair only when
+//   |c_alpha c_beta| (2 pi / p) exp(-mu |A - B|^2) >= PRIM_PAIR_THRESHOLD,
+// mu = alpha beta / p. For two s functions this bounds the pair potential
+// (the Boys function is at most 1); for p and d it is an estimate, and the
+// K_ref check decides.
+constexpr double PRIM_PAIR_THRESHOLD = 1e-14;

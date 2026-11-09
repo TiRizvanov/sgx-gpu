@@ -4,6 +4,12 @@
 // and the CPU baseline for the speedup numbers.
 // Usage: sgx_cpu <system dir> [--repeat N] [--tol X]
 // Threads: set OMP_NUM_THREADS.
+//
+// Built with -DPRECOMPUTED_PAIRS (make sgx_cpu_pairs), step 3 uses the
+// screened, precomputed pair data of the GPU code (make_pair_data and
+// shell_pair_potential_precomputed, docs/optimization_ideas.md idea 1)
+// instead of computing every primitive pair, so the GPU's integral path can
+// be checked against K_ref without a GPU. The default build is unchanged.
 
 #include <chrono>
 #include <cstdio>
@@ -27,7 +33,8 @@ static double ms_since(Clock::time_point start)
 
 // Builds K (nao x nao, symmetrized) for sys.density and returns the time
 // spent in each step.
-static StepTimes sgx_cpu(const System &sys, const std::vector<ShellPair> &pairs, std::vector<double> &k)
+// static StepTimes sgx_cpu(const System &sys, const std::vector<ShellPair> &pairs, std::vector<double> &k)  // v1
+static StepTimes sgx_cpu(const System &sys, const PairData &pair_data, std::vector<double> &k)
 {
     const int nao = sys.nao;
     const int ngrid = sys.ngrid;
@@ -35,6 +42,7 @@ static StepTimes sgx_cpu(const System &sys, const std::vector<ShellPair> &pairs,
     const double *exponents = sys.exponents.data();
     const double *coefficients = sys.coefficients.data();
     const double *P = sys.density.data();
+    const std::vector<ShellPair> &pairs = pair_data.pairs;
 
     // Row g of X, F and G belongs to grid point g.
     const size_t grid_size = (size_t)ngrid * nao;
@@ -84,7 +92,12 @@ static StepTimes sgx_cpu(const System &sys, const std::vector<ShellPair> &pairs,
         for (const ShellPair &pair : pairs) {
             const Shell &si = shells[pair.i];
             const Shell &sj = shells[pair.j];
+#ifdef PRECOMPUTED_PAIRS
+            shell_pair_potential_precomputed(si, sj, &pair_data.prims[pair.prim_offset], pair.nprim,
+                                             pair_data.hermite_E.data(), r, A);
+#else
             shell_pair_potential(si, sj, exponents, coefficients, r, A);
+#endif
             const int ni = ncart(si.l);
             const int nj = ncart(sj.l);
             for (int a = 0; a < ni; ++a) {
@@ -132,8 +145,18 @@ int main(int argc, char **argv)
 
     System sys;
     load_system(opt.dir, sys);
-    std::vector<ShellPair> pairs = make_shell_pairs((int)sys.shells.size());
-    print_system(sys, (int)pairs.size());
+    // v1:
+    // std::vector<ShellPair> pairs = make_shell_pairs((int)sys.shells.size());
+    // print_system(sys, (int)pairs.size());
+#ifdef PRECOMPUTED_PAIRS
+    PairData pair_data = make_pair_data(sys);
+    print_system(sys, (int)pair_data.all_shell_pairs);
+    print_pair_data(pair_data);
+#else
+    PairData pair_data;
+    pair_data.pairs = make_shell_pairs((int)sys.shells.size());
+    print_system(sys, (int)pair_data.pairs.size());
+#endif
 #ifdef _OPENMP
     printf("device CPU, %d OpenMP threads\n", omp_get_max_threads());
 #else
@@ -143,7 +166,8 @@ int main(int argc, char **argv)
     std::vector<double> k;
     std::vector<StepTimes> runs;
     for (int run = 0; run < opt.repeats; ++run) {
-        runs.push_back(sgx_cpu(sys, pairs, k));
+        // runs.push_back(sgx_cpu(sys, pairs, k));  // v1
+        runs.push_back(sgx_cpu(sys, pair_data, k));
         // Check outside the timed region, before the next build overwrites k.
         if (!check_result(sys, k, opt.tolerance, false).pass) {
             fprintf(stderr, "Correctness check failed on run %d of %d\n", run + 1, opt.repeats);

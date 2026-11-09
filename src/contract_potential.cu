@@ -7,6 +7,12 @@
 // branch and series length can differ between grid points. Each thread
 // computes its pair potential, contracts it with F and adds to G with
 // atomicAdd, because threads working on other pairs write the same row.
+//
+// v2a (docs/optimization_ideas.md, idea 1): only shell pairs and primitive
+// pairs that survive make_pair_data are launched, and p, P, the prefactor
+// and the E tables come precomputed from d_prims and d_hermite_E instead of
+// being rebuilt by every thread. All threads of a block read the same pair
+// data, so the loads are broadcasts. The v1 lines are kept as comments.
 
 #include <algorithm>
 
@@ -16,9 +22,14 @@
 constexpr int GRID_POINTS_PER_BLOCK = 128;
 constexpr int MAX_GRID_DIM_Y = 65535;  // CUDA limit on gridDim.y
 
-__global__ void contract_potential_kernel(const Shell *shells, const double *exponents,
-                                          const double *coefficients, const ShellPair *pairs,
-                                          int npairs, const double *grid, int ngrid, int nao,
+// v1 signature:
+// __global__ void contract_potential_kernel(const Shell *shells, const double *exponents,
+//                                           const double *coefficients, const ShellPair *pairs,
+//                                           int npairs, const double *grid, int ngrid, int nao,
+//                                           const double *F, double *G)
+__global__ void contract_potential_kernel(const Shell *shells, const ShellPair *pairs, int npairs,
+                                          const PrimPair *prims, const double *hermite_E,
+                                          const double *grid, int ngrid, int nao,
                                           const double *F, double *G)
 {
     const int g = blockIdx.x * blockDim.x + threadIdx.x;
@@ -38,7 +49,8 @@ __global__ void contract_potential_kernel(const Shell *shells, const double *exp
         const int nj = ncart(sj.l);
 
         double A[MAX_CART * MAX_CART];
-        shell_pair_potential(si, sj, exponents, coefficients, r, A);
+        // shell_pair_potential(si, sj, exponents, coefficients, r, A);  // v1
+        shell_pair_potential_precomputed(si, sj, prims + pair.prim_offset, pair.nprim, hermite_E, r, A);
 
         for (int a = 0; a < ni; ++a) {
             double sum = 0.0;
@@ -64,7 +76,14 @@ void contract_potential(const DeviceData &gpu)
     const dim3 threads(GRID_POINTS_PER_BLOCK);
     const dim3 blocks((gpu.ngrid + GRID_POINTS_PER_BLOCK - 1) / GRID_POINTS_PER_BLOCK,
                      std::min(gpu.npairs, MAX_GRID_DIM_Y));
-    contract_potential_kernel<<<blocks, threads>>>(gpu.d_shells, gpu.d_exponents, gpu.d_coefficients,
-                                                  gpu.d_pairs, gpu.npairs, gpu.d_grid, gpu.ngrid,
-                                                  gpu.nao, gpu.d_F, gpu.d_G);
+    // v1 launch:
+    // contract_potential_kernel<<<blocks, threads>>>(gpu.d_shells, gpu.d_exponents, gpu.d_coefficients,
+    //                                               gpu.d_pairs, gpu.npairs, gpu.d_grid, gpu.ngrid,
+    //                                               gpu.nao, gpu.d_F, gpu.d_G);
+    // A launch with gridDim.y = 0 is an error; with no surviving pairs G stays zero.
+    if (gpu.npairs == 0)
+        return;
+    contract_potential_kernel<<<blocks, threads>>>(gpu.d_shells, gpu.d_pairs, gpu.npairs, gpu.d_prims,
+                                                  gpu.d_hermite_E, gpu.d_grid, gpu.ngrid, gpu.nao,
+                                                  gpu.d_F, gpu.d_G);
 }

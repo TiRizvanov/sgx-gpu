@@ -4,6 +4,7 @@ __pycache__/
 sgx_gpu
 sgx_gpu_debug
 sgx_cpu
+sgx_cpu_pairs
 make.out
 *.out
 reports/
