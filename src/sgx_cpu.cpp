@@ -7,9 +7,10 @@
 //
 // Built with -DPRECOMPUTED_PAIRS (make sgx_cpu_pairs), step 3 uses the
 // screened, precomputed pair data of the GPU code (make_pair_data and
-// shell_pair_potential_precomputed, docs/optimization_ideas.md idea 1)
-// instead of computing every primitive pair, so the GPU's integral path can
-// be checked against K_ref without a GPU. The default build is unchanged.
+// shell_pair_potential_precomputed, docs/optimization_ideas.md idea 1) and
+// the hand-written ss and ps formulas (idea 5) instead of computing every
+// primitive pair, so the GPU's integral path can be checked against K_ref
+// without a GPU. The default build is unchanged.
 
 #include <chrono>
 #include <cstdio>
@@ -93,8 +94,18 @@ static StepTimes sgx_cpu(const System &sys, const PairData &pair_data, std::vect
             const Shell &si = shells[pair.i];
             const Shell &sj = shells[pair.j];
 #ifdef PRECOMPUTED_PAIRS
-            shell_pair_potential_precomputed(si, sj, &pair_data.prims[pair.prim_offset], pair.nprim,
-                                             pair_data.hermite_E.data(), r, A);
+            // Idea 5: the same class dispatch as the GPU kernels. A ps block
+            // is 3 x 1 or 1 x 3, so A[0..2] fits the loops below either way.
+            // shell_pair_potential_precomputed(si, sj, &pair_data.prims[pair.prim_offset], pair.nprim,
+            //                                  pair_data.hermite_E.data(), r, A);  // v2a: every class
+            const PrimPair *prims = &pair_data.prims[pair.prim_offset];
+            const int cls = pair_class(si.l, sj.l);
+            if (cls == PAIR_SS)
+                A[0] = ss_pair_potential(prims, pair.nprim, r);
+            else if (cls == PAIR_PS)
+                ps_pair_potential(si.l == 1 ? si.center : sj.center, prims, pair.nprim, r, A);
+            else
+                shell_pair_potential_precomputed(si, sj, prims, pair.nprim, pair_data.hermite_E.data(), r, A);
 #else
             shell_pair_potential(si, sj, exponents, coefficients, r, A);
 #endif

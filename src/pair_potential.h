@@ -172,6 +172,49 @@ HOST_DEVICE inline void shell_pair_potential(const Shell &sa, const Shell &sb,
     }
 }
 
+// The two most common pair classes written out by hand
+// (docs/optimization_ideas.md, idea 5). Both follow from the general scheme
+// above with L = 0 and L = 1, and need no E or R arrays: the E tables reduce
+// to PrimPair::prefactor_ab = prefactor E^x_000 E^y_000 E^z_000.
+
+// Two s shells, one number:
+//   A = sum_k prefactor_ab_k F_0(p_k |P_k - C|^2)
+HOST_DEVICE inline double ss_pair_potential(const PrimPair *prims, int nprim, const double C[3])
+{
+    double A = 0.0;
+    for (int k = 0; k < nprim; ++k) {
+        const PrimPair &pp = prims[k];
+        const double x = pp.P[0] - C[0];
+        const double y = pp.P[1] - C[1];
+        const double z = pp.P[2] - C[2];
+        A += pp.prefactor_ab * boys_f0(pp.p * (x * x + y * y + z * z));
+    }
+    return A;
+}
+
+// One p and one s shell, three numbers, A[d] for the p function along d:
+//   A[d] = sum_k prefactor_ab_k ((P_k - Q)_d F_0(T_k) - (P_k - C)_d F_1(T_k))
+// with Q the center of the p shell (p_center) and T_k = p_k |P_k - C|^2.
+// From the general scheme: E_0^{10} = (P - Q)_d E_0^{00}, E_1^{10} = E_0^{00} / (2p)
+// and R_100 = -2p (P - C)_x F_1, so the factors 2p cancel. The shell pair may
+// hold the p shell first or second; the block is 3 x 1 or 1 x 3, and A[d] is
+// entry d of both.
+HOST_DEVICE inline void ps_pair_potential(const double p_center[3], const PrimPair *prims, int nprim,
+                                          const double C[3], double A[3])
+{
+    A[0] = 0.0;
+    A[1] = 0.0;
+    A[2] = 0.0;
+    for (int k = 0; k < nprim; ++k) {
+        const PrimPair &pp = prims[k];
+        const double pc[3] = {pp.P[0] - C[0], pp.P[1] - C[1], pp.P[2] - C[2]};
+        double F[2];
+        boys_function(1, pp.p * (pc[0] * pc[0] + pc[1] * pc[1] + pc[2] * pc[2]), F);
+        for (int d = 0; d < 3; ++d)
+            A[d] += pp.prefactor_ab * ((pp.P[d] - p_center[d]) * F[0] - pc[d] * F[1]);
+    }
+}
+
 // Same result as shell_pair_potential, from the precomputed primitive pairs
 // of one shell pair (prims[0 .. nprim-1], tables in hermite_E). Only the
 // Hermite Coulomb integrals depend on C; dropped primitive pairs are absent.

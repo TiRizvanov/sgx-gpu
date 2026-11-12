@@ -1,5 +1,6 @@
 #include "system.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -150,11 +151,13 @@ PairData make_pair_data(const System &sys, double threshold)
                     pp.p = p;
                     pp.prefactor = prefactor;
                     pp.e_offset = (int)data.hermite_E.size();
+                    pp.prefactor_ab = prefactor;  // times E^x_000 E^y_000 E^z_000 below (idea 5)
                     for (int d = 0; d < 3; ++d) {
                         pp.P[d] = (alpha * sa.center[d] + beta * sb.center[d]) / p;
                         double E[LMAX + 1][LMAX + 1][HERMITE_DIM];
                         hermite_coefficients(la, lb, p, mu, ab[d], pp.P[d] - sa.center[d],
                                              pp.P[d] - sb.center[d], E);
+                        pp.prefactor_ab *= E[0][0][0];
                         // Order must match hermite_table_index.
                         for (int a = 0; a <= la; ++a)
                             for (int b = 0; b <= lb; ++b)
@@ -170,6 +173,22 @@ PairData make_pair_data(const System &sys, double threshold)
                 data.pairs.push_back(pair);
         }
     }
+
+    // Idea 5: order the shell pairs by class (ss, ps, the rest) so that each
+    // class is one contiguous range with its own kernel. The sort is stable,
+    // so pairs keep their (i, j) order inside a class. The primitive pairs
+    // stay where they are; ShellPair::prim_offset still finds them.
+    auto class_of = [&sys](const ShellPair &pair) {
+        return pair_class(sys.shells[pair.i].l, sys.shells[pair.j].l);
+    };
+    std::stable_sort(data.pairs.begin(), data.pairs.end(),
+                     [&class_of](const ShellPair &a, const ShellPair &b) { return class_of(a) < class_of(b); });
+    for (const ShellPair &pair : data.pairs) {
+        if (class_of(pair) == PAIR_SS)
+            ++data.n_ss;
+        else if (class_of(pair) == PAIR_PS)
+            ++data.n_ps;
+    }
     return data;
 }
 
@@ -182,4 +201,6 @@ void print_pair_data(const PairData &data)
            PRIM_PAIR_THRESHOLD, data.prims.size(), data.all_prim_pairs,
            100.0 * (1.0 - (double)data.prims.size() / data.all_prim_pairs), data.pairs.size(),
            data.all_shell_pairs, bytes / 1e6);
+    printf("pair classes: %zu ss, %zu ps, %zu other shell pairs\n", data.n_ss, data.n_ps,
+           data.pairs.size() - data.n_ss - data.n_ps);
 }

@@ -7,6 +7,19 @@
 
 #include "common.h"
 
+// F_0 alone, for ss pairs (docs/optimization_ideas.md, idea 5). The closed
+// form F_0(T) = sqrt(pi / T) erf(sqrt(T)) / 2 holds for every T > 0, so there
+// is no series and no branch on the size of T. It is 0 / 0 at T = 0 (grid
+// point on the Gaussian center); there the Taylor series 1 - T / 3 is used,
+// whose next term T^2 / 10 is below 1e-17 for T < 1e-8.
+HOST_DEVICE inline double boys_f0(double T)
+{
+    if (T < 1e-8)
+        return 1.0 - T / 3.0;
+    const double s = sqrt(T);
+    return 0.5 * sqrt(PI) * erf(s) / s;
+}
+
 // Below this T the series is used, above it the upward recursion.
 constexpr double BOYS_SWITCH = 12.0;
 

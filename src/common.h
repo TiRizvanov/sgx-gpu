@@ -30,6 +30,15 @@ struct Shell {
     double center[3];  // atom position, bohr
 };
 
+// Pair classes with their own code path (docs/optimization_ideas.md, idea 5):
+// two s shells, one p and one s shell in either order, and everything else.
+// make_pair_data orders the shell pairs by class, in this order.
+constexpr int PAIR_SS = 0;
+constexpr int PAIR_PS = 1;
+constexpr int PAIR_GENERAL = 2;
+
+HOST_DEVICE constexpr int pair_class(int la, int lb) { return (la + lb < 2) ? la + lb : PAIR_GENERAL; }
+
 // A pair of shells (i >= j). The pair potential is symmetric, so each
 // unordered pair is computed once and contributes to both shells.
 // prim_offset and nprim select the pair's surviving primitive pairs in the
@@ -49,10 +58,13 @@ struct ShellPair {
 //   prefactor = c_alpha c_beta 2 pi / p,
 // and the Hermite tables E^x, E^y, E^z, stored at e_offset in a separate
 // array (layout: hermite_table_index in pair_potential.h).
+// Idea 5 adds prefactor_ab = prefactor exp(-mu |A - B|^2), the only part of
+// the E tables that the ss and ps formulas need.
 struct PrimPair {
     double P[3];
     double p;
     double prefactor;
+    double prefactor_ab;
     int e_offset;
 };
 
