@@ -18,3 +18,10 @@ references: docs/optimization_ideas.md idea 1; Helgaker, Jorgensen, Olsen, Molec
 RESULT water4_631gs total_ms=48.303 step3_ms=47.232 max_err=3.38e-14 PASS
 RESULT water16_631gs total_ms=2609.912 step3_ms=2579.815 max_err=6.04e-14 PASS
 v1 in the same job (node gpu1): water4 step3_ms=331.788, water16 step3_ms=20378.877, so step 3 is 7.0x faster on water4 and 7.9x on water16; 38.7% / 65.3% of primitive pairs and 5% / 31% of shell pairs dropped, max_err unchanged; most of the gain is from the precomputed E tables, not the dropped pairs (water1_sto3g drops none and is 8.7x faster); ptxas: 95 registers, 2368-byte stack frame (v1: 96, 3456; the 1088 bytes are the per-thread E tables), the rest is mostly R and its scratch array; Nsight Compute on water4: DRAM throughput 46 percent (v1 73), SM throughput 17 percent (v1 5), IPC 0.70 (v1 0.20), achieved occupancy 28 percent (v1 30), so the kernel is less bound by local-memory traffic but R still keeps it there; compute-sanitizer memcheck (leak check) and initcheck clean on water1_631gs and water4_631gs; all four systems PASS; kept
+
+commit 8cbf352be9a4575ea970285b853306814bf29f72
+as1: write out the ss and ps pair potentials by hand, with one step 3 kernel each, so they need no E or R arrays; the other pairs keep the general kernel (docs/optimization_ideas.md, idea 5)
+references: docs/optimization_ideas.md idea 5; project proposal, optimization plan step v2 (kernels per pair class); Helgaker, Jorgensen, Olsen, Molecular Electronic-Structure Theory, sections 9.5 and 9.9 (the general scheme at L = 0 and L = 1)
+RESULT water4_631gs total_ms=40.677 step3_ms=39.637 max_err=3.02e-14 PASS
+RESULT water16_631gs total_ms=2364.536 step3_ms=2334.554 max_err=5.86e-14 PASS
+against the v2a entry (a different job, v2a not rerun): step 3 is 1.19x faster on water4 and 1.11x on water16, max_err unchanged; ptxas: ss kernel 47 registers and no stack frame, ps kernel 71 registers and 80 bytes, general kernel unchanged (95, 2368); ss and ps are 79% of the shell pairs on water16 but the gain is only 11%, so most of the time is probably in the other pairs (not profiled yet); all four systems PASS; kept
