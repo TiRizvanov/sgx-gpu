@@ -89,12 +89,14 @@ HOST_DEVICE inline void hermite_coulomb(int L, double p, const double pc[3],
         minus_2p_pow[n] = -2.0 * p * minus_2p_pow[n - 1];
 
     double scratch[HERMITE_DIM][HERMITE_DIM][HERMITE_DIM];
+    UNROLL
     for (int n = L; n >= 0; --n) {
         double(*cur)[HERMITE_DIM][HERMITE_DIM] = (n % 2 == 0) ? R : scratch;
         double(*prev)[HERMITE_DIM][HERMITE_DIM] = (n % 2 == 0) ? scratch : R;  // level n + 1
 
         cur[0][0][0] = minus_2p_pow[n] * F[n];
         const int top = L - n;
+        UNROLL
         for (int t = 0; t <= top; ++t) {
             for (int u = 0; u <= top - t; ++u) {
                 for (int v = 0; v <= top - t - u; ++v) {
@@ -219,7 +221,8 @@ HOST_DEVICE inline void ps_pair_potential(const double p_center[3], const PrimPa
 // Hermite Coulomb integrals depend on C; dropped primitive pairs are absent.
 // (docs/optimization_ideas.md, idea 1). It takes la and lb instead of the two
 // shells so that the class kernels can pass them as compile-time constants
-// (idea 5).
+// (idea 5); the UNROLL loops here and in hermite_coulomb then unroll fully,
+// which pp and dd need to keep R and A out of local memory.
 // HOST_DEVICE inline void shell_pair_potential_precomputed(const Shell &sa, const Shell &sb,  // as1
 HOST_DEVICE inline void shell_pair_potential_precomputed(int la, int lb,
                                                          const PrimPair *prims, int nprim,
@@ -245,11 +248,15 @@ HOST_DEVICE inline void shell_pair_potential_precomputed(int la, int lb,
         hermite_coulomb(la + lb, pp.p, pc, R);
 
         int a = 0;
+        UNROLL
         for (int ax = la; ax >= 0; --ax) {
+            UNROLL
             for (int ay = la - ax; ay >= 0; --ay) {
                 const int az = la - ax - ay;
                 int b = 0;
+                UNROLL
                 for (int bx = lb; bx >= 0; --bx) {
+                    UNROLL
                     for (int by = lb - bx; by >= 0; --by) {
                         const int bz = lb - bx - by;
                         const double *ex = Ex + hermite_table_index(la, lb, ax, bx, 0);

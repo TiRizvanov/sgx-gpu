@@ -9,6 +9,15 @@
 #define HOST_DEVICE
 #endif
 
+// Full unrolling of a loop whose trip count is a compile-time constant in
+// the class kernels (idea 5), so that the arrays it indexes stay in
+// registers. Device code only: g++ warns about the pragma under -Wall.
+#ifdef __CUDA_ARCH__
+#define UNROLL _Pragma("unroll")
+#else
+#define UNROLL
+#endif
+
 constexpr double PI = 3.14159265358979323846;
 
 // Highest angular momentum of a shell: 0 = s, 1 = p, 2 = d.

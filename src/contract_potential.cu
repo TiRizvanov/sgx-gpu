@@ -20,10 +20,9 @@
 // and ps only (contract_ss_kernel and contract_ps_kernel, now the <0, 0> and
 // <1, 0> instances) and one general kernel for the rest. With l_i and l_j
 // known at compile time the loops have fixed bounds, so the R and A arrays
-// move to registers (ptxas: no stack frame for ss, ps, ds and dp; pp keeps A
-// in local memory, and dd is not unrolled and keeps the 2368-byte stack
-// frame), and the F entries of a pair are read once. The thread mapping of
-// a class is the same as before.
+// move to registers (ptxas: no stack frame for any class but dd, which uses
+// all 255 registers and spills 4 bytes), and the F entries of a pair are read
+// once. The thread mapping of a class is the same as before.
 
 #include <algorithm>
 
