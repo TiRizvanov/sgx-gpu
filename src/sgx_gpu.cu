@@ -5,6 +5,7 @@
 
 #include "sgx_gpu.h"
 
+#include <algorithm>
 #include <chrono>
 #include <vector>
 
@@ -70,8 +71,9 @@ static DeviceData upload_system(const System &sys, const PairData &pair_data)
     gpu.nshells = (int)sys.shells.size();
     // gpu.npairs = (int)pairs.size();  // v1
     gpu.npairs = (int)pair_data.pairs.size();
-    gpu.npairs_ss = (int)pair_data.n_ss;
-    gpu.npairs_ps = (int)pair_data.n_ps;
+    // gpu.npairs_ss = (int)pair_data.n_ss;  // as1
+    // gpu.npairs_ps = (int)pair_data.n_ps;
+    std::copy(pair_data.class_offset, pair_data.class_offset + NPAIR_CLASSES + 1, gpu.class_offset);
     gpu.d_shells = to_device(sys.shells);
     // Not read by the idea 1 kernel (it uses d_prims and d_hermite_E); kept so
     // the commented-out v1 kernel call in contract_potential.cu can be restored.

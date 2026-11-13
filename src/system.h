@@ -34,12 +34,13 @@ std::vector<ShellPair> make_shell_pairs(int nshells);
 // Shell pairs with their precomputed primitive pairs (docs/optimization_ideas.md,
 // idea 1). Primitive pairs below the threshold are dropped, and so are shell
 // pairs left with none. Used with shell_pair_potential_precomputed.
-// The pairs are ordered by class (idea 5): pairs[0 .. n_ss-1] are ss,
-// the next n_ps are ps, and the rest use the general routine.
+// The pairs are ordered by class (idea 5): class c is
+// pairs[class_offset[c] .. class_offset[c + 1] - 1].
 struct PairData {
-    std::vector<ShellPair> pairs;   // surviving shell pairs, i >= j, ordered by class
-    size_t n_ss = 0;                // how many of them are ss
-    size_t n_ps = 0;                // how many are ps (p and s in either order)
+    std::vector<ShellPair> pairs;   // surviving shell pairs, l_i >= l_j, ordered by class
+    // size_t n_ss = 0;  // as1
+    // size_t n_ps = 0;
+    int class_offset[NPAIR_CLASSES + 1] = {};
     std::vector<PrimPair> prims;    // their primitive pairs, by ShellPair::prim_offset
     std::vector<double> hermite_E;  // E tables, by PrimPair::e_offset
     size_t all_shell_pairs = 0;     // before screening

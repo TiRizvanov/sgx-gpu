@@ -121,8 +121,16 @@ PairData make_pair_data(const System &sys, double threshold)
     const int nshells = (int)sys.shells.size();
     for (int i = 0; i < nshells; ++i) {
         for (int j = 0; j <= i; ++j) {
-            const Shell &sa = sys.shells[i];
-            const Shell &sb = sys.shells[j];
+            // const Shell &sa = sys.shells[i];  // as1
+            // const Shell &sb = sys.shells[j];
+            // Idea 5: the shell with the higher l goes first, so the E tables
+            // of a class always have the same (la, lb) layout.
+            int ia = i;
+            int ib = j;
+            if (sys.shells[ia].l < sys.shells[ib].l)
+                std::swap(ia, ib);
+            const Shell &sa = sys.shells[ia];
+            const Shell &sb = sys.shells[ib];
             const int la = sa.l;
             const int lb = sb.l;
             double ab[3];
@@ -130,7 +138,8 @@ PairData make_pair_data(const System &sys, double threshold)
                 ab[d] = sa.center[d] - sb.center[d];
             const double ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
 
-            ShellPair pair{i, j, (int)data.prims.size(), 0};
+            // ShellPair pair{i, j, (int)data.prims.size(), 0};  // as1
+            ShellPair pair{ia, ib, (int)data.prims.size(), 0};
             for (int ip = 0; ip < sa.nprim; ++ip) {
                 const double alpha = sys.exponents[sa.prim_offset + ip];
                 const double ca = sys.coefficients[sa.prim_offset + ip];
@@ -140,7 +149,8 @@ PairData make_pair_data(const System &sys, double threshold)
                     ++data.all_prim_pairs;
 
                     // Same expressions as shell_pair_potential, so the kept
-                    // terms are bit for bit the ones v1 computes.
+                    // terms are bit for bit the ones v1 computes (up to the
+                    // order of the two shells, see above).
                     const double p = alpha + beta;
                     const double mu = alpha * beta / p;
                     const double prefactor = 2.0 * PI / p * ca * cb;
@@ -174,21 +184,25 @@ PairData make_pair_data(const System &sys, double threshold)
         }
     }
 
-    // Idea 5: order the shell pairs by class (ss, ps, the rest) so that each
-    // class is one contiguous range with its own kernel. The sort is stable,
-    // so pairs keep their (i, j) order inside a class. The primitive pairs
-    // stay where they are; ShellPair::prim_offset still finds them.
+    // Idea 5: order the shell pairs by class (ss, ps, pp, ds, dp, dd) so that
+    // each class is one contiguous range with its own kernel. The sort is
+    // stable, so pairs keep their (i, j) order inside a class. The primitive
+    // pairs stay where they are; ShellPair::prim_offset still finds them.
     auto class_of = [&sys](const ShellPair &pair) {
         return pair_class(sys.shells[pair.i].l, sys.shells[pair.j].l);
     };
     std::stable_sort(data.pairs.begin(), data.pairs.end(),
                      [&class_of](const ShellPair &a, const ShellPair &b) { return class_of(a) < class_of(b); });
-    for (const ShellPair &pair : data.pairs) {
-        if (class_of(pair) == PAIR_SS)
-            ++data.n_ss;
-        else if (class_of(pair) == PAIR_PS)
-            ++data.n_ps;
-    }
+    // for (const ShellPair &pair : data.pairs) {  // as1
+    //     if (class_of(pair) == PAIR_SS)
+    //         ++data.n_ss;
+    //     else if (class_of(pair) == PAIR_PS)
+    //         ++data.n_ps;
+    // }
+    for (const ShellPair &pair : data.pairs)
+        ++data.class_offset[class_of(pair) + 1];
+    for (int c = 0; c < NPAIR_CLASSES; ++c)
+        data.class_offset[c + 1] += data.class_offset[c];
     return data;
 }
 
@@ -201,6 +215,9 @@ void print_pair_data(const PairData &data)
            PRIM_PAIR_THRESHOLD, data.prims.size(), data.all_prim_pairs,
            100.0 * (1.0 - (double)data.prims.size() / data.all_prim_pairs), data.pairs.size(),
            data.all_shell_pairs, bytes / 1e6);
-    printf("pair classes: %zu ss, %zu ps, %zu other shell pairs\n", data.n_ss, data.n_ps,
-           data.pairs.size() - data.n_ss - data.n_ps);
+    // printf("pair classes: %zu ss, %zu ps, %zu other shell pairs\n", data.n_ss, data.n_ps,
+    //        data.pairs.size() - data.n_ss - data.n_ps);  // as1
+    const int *n = data.class_offset;
+    printf("pair classes: %d ss, %d ps, %d pp, %d ds, %d dp, %d dd shell pairs\n", n[1] - n[0], n[2] - n[1],
+           n[3] - n[2], n[4] - n[3], n[5] - n[4], n[6] - n[5]);
 }

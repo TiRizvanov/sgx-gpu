@@ -24,9 +24,10 @@ TAG=${2:-$(git rev-parse --short HEAD)}
 REPORT=reports/${TAG}_$(basename "$SYSTEM")
 mkdir -p reports
 
-# Step 3 is three kernels since idea 5 (contract_ss_kernel, contract_ps_kernel,
-# contract_potential_kernel), one launch each per K build; the report holds all three.
+# Step 3 is one contract_potential_kernel instance per pair class since idea 5
+# (ss, ps, pp, ds, dp, dd), one launch each per K build; the report holds all six.
 # "$CUDA_BIN/ncu" --kernel-name contract_potential_kernel --launch-count 1 --set full \  # v2a
-"$CUDA_BIN/ncu" --kernel-name regex:^contract_ --launch-count 3 --set full \
+# "$CUDA_BIN/ncu" --kernel-name regex:^contract_ --launch-count 3 --set full \  # as1
+"$CUDA_BIN/ncu" --kernel-name regex:^contract_ --launch-count 6 --set full \
     -o "$REPORT" ./sgx_gpu "$SYSTEM" --repeat 1
 "$CUDA_BIN/nsys" profile --trace=cuda --stats=true -o "$REPORT" ./sgx_gpu "$SYSTEM" --repeat 1

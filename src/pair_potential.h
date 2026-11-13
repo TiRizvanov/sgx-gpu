@@ -196,9 +196,8 @@ HOST_DEVICE inline double ss_pair_potential(const PrimPair *prims, int nprim, co
 //   A[d] = sum_k prefactor_ab_k ((P_k - Q)_d F_0(T_k) - (P_k - C)_d F_1(T_k))
 // with Q the center of the p shell (p_center) and T_k = p_k |P_k - C|^2.
 // From the general scheme: E_0^{10} = (P - Q)_d E_0^{00}, E_1^{10} = E_0^{00} / (2p)
-// and R_100 = -2p (P - C)_x F_1, so the factors 2p cancel. The shell pair may
-// hold the p shell first or second; the block is 3 x 1 or 1 x 3, and A[d] is
-// entry d of both.
+// and R_100 = -2p (P - C)_x F_1, so the factors 2p cancel. make_pair_data puts
+// the p shell first, so the block is 3 x 1.
 HOST_DEVICE inline void ps_pair_potential(const double p_center[3], const PrimPair *prims, int nprim,
                                           const double C[3], double A[3])
 {
@@ -218,14 +217,15 @@ HOST_DEVICE inline void ps_pair_potential(const double p_center[3], const PrimPa
 // Same result as shell_pair_potential, from the precomputed primitive pairs
 // of one shell pair (prims[0 .. nprim-1], tables in hermite_E). Only the
 // Hermite Coulomb integrals depend on C; dropped primitive pairs are absent.
-// (docs/optimization_ideas.md, idea 1)
-HOST_DEVICE inline void shell_pair_potential_precomputed(const Shell &sa, const Shell &sb,
+// (docs/optimization_ideas.md, idea 1). It takes la and lb instead of the two
+// shells so that the class kernels can pass them as compile-time constants
+// (idea 5).
+// HOST_DEVICE inline void shell_pair_potential_precomputed(const Shell &sa, const Shell &sb,  // as1
+HOST_DEVICE inline void shell_pair_potential_precomputed(int la, int lb,
                                                          const PrimPair *prims, int nprim,
                                                          const double *hermite_E, const double C[3],
                                                          double *A)
 {
-    const int la = sa.l;
-    const int lb = sb.l;
     const int nb = ncart(lb);
     const int table_size = hermite_table_size(la, lb);
     for (int k = 0; k < ncart(la) * nb; ++k)
@@ -268,4 +268,19 @@ HOST_DEVICE inline void shell_pair_potential_precomputed(const Shell &sa, const 
             }
         }
     }
+}
+
+// The pair potential of a shell pair of make_pair_data (la >= lb, sa the
+// first shell), by class (idea 5): the formulas written out for ss and ps,
+// the general routine for the rest. The GPU kernels pass la and lb as
+// template constants, so only one branch is compiled into each.
+HOST_DEVICE inline void pair_potential(int la, int lb, const Shell &sa, const PrimPair *prims, int nprim,
+                                       const double *hermite_E, const double C[3], double *A)
+{
+    if (la == 0)
+        A[0] = ss_pair_potential(prims, nprim, C);
+    else if (la == 1 && lb == 0)
+        ps_pair_potential(sa.center, prims, nprim, C, A);
+    else
+        shell_pair_potential_precomputed(la, lb, prims, nprim, hermite_E, C, A);
 }

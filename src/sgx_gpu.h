@@ -24,8 +24,9 @@ struct DeviceData {
     int ngrid;
     int nshells;
     int npairs;
-    int npairs_ss;  // d_pairs is ordered by class (idea 5): the first npairs_ss are ss,
-    int npairs_ps;  // the next npairs_ps are ps, the rest use the general kernel
+    // int npairs_ss;  // as1
+    // int npairs_ps;
+    int class_offset[NPAIR_CLASSES + 1];  // d_pairs is ordered by class (idea 5), as PairData::pairs
     Shell *d_shells;
     double *d_exponents;
     double *d_coefficients;

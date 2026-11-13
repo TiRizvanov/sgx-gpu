@@ -30,17 +30,20 @@ struct Shell {
     double center[3];  // atom position, bohr
 };
 
-// Pair classes with their own code path (docs/optimization_ideas.md, idea 5):
-// two s shells, one p and one s shell in either order, and everything else.
-// make_pair_data orders the shell pairs by class, in this order.
-constexpr int PAIR_SS = 0;
-constexpr int PAIR_PS = 1;
-constexpr int PAIR_GENERAL = 2;
+// Pair classes, one kernel each (docs/optimization_ideas.md, idea 5):
+// ss, ps, pp, ds, dp, dd for la >= lb. make_pair_data orders the shell pairs
+// by class, in this order.
+// constexpr int PAIR_SS = 0;  // as1: ss, ps and one general class
+// constexpr int PAIR_PS = 1;
+// constexpr int PAIR_GENERAL = 2;
+// HOST_DEVICE constexpr int pair_class(int la, int lb) { return (la + lb < 2) ? la + lb : PAIR_GENERAL; }
+constexpr int NPAIR_CLASSES = (LMAX + 1) * (LMAX + 2) / 2;
 
-HOST_DEVICE constexpr int pair_class(int la, int lb) { return (la + lb < 2) ? la + lb : PAIR_GENERAL; }
+HOST_DEVICE constexpr int pair_class(int la, int lb) { return la * (la + 1) / 2 + lb; }
 
-// A pair of shells (i >= j). The pair potential is symmetric, so each
-// unordered pair is computed once and contributes to both shells.
+// A pair of shells, i >= j (make_shell_pairs) or l_i >= l_j (make_pair_data,
+// so that each class has one orientation). The pair potential is symmetric,
+// so each unordered pair is computed once and contributes to both shells.
 // prim_offset and nprim select the pair's surviving primitive pairs in the
 // PrimPair array (make_pair_data in system.cpp); make_shell_pairs, which
 // keeps every primitive pair, leaves them at -1 and 0.
