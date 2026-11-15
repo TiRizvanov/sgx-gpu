@@ -20,9 +20,9 @@
 // and ps only (contract_ss_kernel and contract_ps_kernel, now the <0, 0> and
 // <1, 0> instances) and one general kernel for the rest. With l_i and l_j
 // known at compile time the loops have fixed bounds, so the R and A arrays
-// move to registers (ptxas: no stack frame for any class but dd, which uses
-// all 255 registers and spills 4 bytes), and the F entries of a pair are read
-// once. The thread mapping of a class is the same as before.
+// move from local memory to registers (ptxas figures per class in log.txt,
+// v2b and v2c), and the F entries of a pair are read once. The thread mapping
+// of a class is the same as before.
 
 #include <algorithm>
 
@@ -71,6 +71,7 @@ __global__ void contract_potential_kernel(const Shell *shells, const ShellPair *
         // Idea 5: F of both shells is read into registers before the first
         // atomicAdd. The compiler cannot tell that F and G do not overlap, so
         // reading f[] in the loops below reloads it after every atomicAdd.
+        // __restrict__ on F and G recovers less of that (log.txt, v2b).
         double fi[ni];
         double fj[nj];
         for (int a = 0; a < ni; ++a)
@@ -114,6 +115,7 @@ static void launch_class(const DeviceData &gpu)
     contract_potential_kernel<LA, LB><<<blocks, threads>>>(gpu.d_shells, gpu.d_pairs + first, npairs,
                                                            gpu.d_prims, gpu.d_hermite_E, gpu.d_grid,
                                                            gpu.ngrid, gpu.nao, gpu.d_F, gpu.d_G);
+    CUDA_CHECK(cudaGetLastError());
 }
 
 void contract_potential(const DeviceData &gpu)

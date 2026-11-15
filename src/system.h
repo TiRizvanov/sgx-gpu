@@ -33,7 +33,7 @@ std::vector<ShellPair> make_shell_pairs(int nshells);
 
 // Shell pairs with their precomputed primitive pairs (docs/optimization_ideas.md,
 // idea 1). Primitive pairs below the threshold are dropped, and so are shell
-// pairs left with none. Used with shell_pair_potential_precomputed.
+// pairs left with none. Used with pair_potential (pair_potential.h).
 // The pairs are ordered by class (idea 5): class c is
 // pairs[class_offset[c] .. class_offset[c + 1] - 1].
 struct PairData {

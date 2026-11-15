@@ -1,5 +1,5 @@
 #!/bin/bash
-# Profiles one run: Nsight Compute on the step 3 kernel, Nsight Systems on
+# Profiles one run: Nsight Compute on the step 3 kernels, Nsight Systems on
 # the whole K build. From the repository root, after make:
 #   sbatch scripts/profile_gpu.sbatch [system dir] [tag]
 #   sbatch scripts/profile_gpu.sbatch data/water4_631gs v1
