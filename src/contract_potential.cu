@@ -32,11 +32,6 @@
 // constexpr int GRID_POINTS_PER_BLOCK = 128;  // v2d: moved to sgx_gpu.h (shared with step 2's d_Fmax)
 constexpr int MAX_GRID_DIM_Y = 65535;  // CUDA limit on gridDim.y
 
-// Threshold tau for contribution to G[g] (docs/optimization_ideas.md, idea 2).
-// Currently using 1e-13, as that's what PySCF uses.
-constexpr double THRESHOLD = 1e-13; 
-
-
 // v1 signature:
 // __global__ void contract_potential_kernel(const Shell *shells, const double *exponents,
 //                                           const double *coefficients, const ShellPair *pairs,
@@ -78,7 +73,7 @@ __global__ void contract_potential_kernel(const Shell *shells, int nshells, cons
         const double fmax_j = F_max[(size_t)blockIdx.x * nshells + pair.j];
 
         const double bound = pair.bound * max(fmax_i, fmax_j);
-        if(bound <= THRESHOLD) {
+        if(bound <= PRIM_PAIR_THRESHOLD) {
             continue;
         }
 
