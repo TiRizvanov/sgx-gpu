@@ -33,8 +33,8 @@
 constexpr int MAX_GRID_DIM_Y = 65535;  // CUDA limit on gridDim.y
 
 // Threshold tau for contribution to G[g] (docs/optimization_ideas.md, idea 2).
-// Currently using 1e-14, as that's what PySCF uses.
-constexpr double THRESHOLD = 1e-14; 
+// Currently using 1e-13, as that's what PySCF uses.
+constexpr double THRESHOLD = 1e-13; 
 
 
 // v1 signature:
