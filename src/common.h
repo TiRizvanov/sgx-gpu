@@ -61,6 +61,7 @@ struct ShellPair {
     int j;
     int prim_offset;
     int nprim;
+    double bound;
 };
 
 // Everything about one pair of primitive Gaussians (alpha on shell i, beta on

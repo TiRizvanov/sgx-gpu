@@ -28,6 +28,6 @@ mkdir -p reports
 # (ss, ps, pp, ds, dp, dd), one launch each per K build; the report holds all six.
 # "$CUDA_BIN/ncu" --kernel-name contract_potential_kernel --launch-count 1 --set full \  # v2a
 # "$CUDA_BIN/ncu" --kernel-name regex:^contract_ --launch-count 3 --set full \  # as1
-"$CUDA_BIN/ncu" --kernel-name regex:^contract_ --launch-count 6 --set full \
+env TMPDIR=~/cs599/tmp "$CUDA_BIN/ncu" --kernel-name regex:^contract_ --launch-count 6 --set full \
     -o "$REPORT" ./sgx_gpu "$SYSTEM" --repeat 1
 "$CUDA_BIN/nsys" profile --trace=cuda --stats=true -o "$REPORT" ./sgx_gpu "$SYSTEM" --repeat 1

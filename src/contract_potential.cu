@@ -32,6 +32,11 @@
 // constexpr int GRID_POINTS_PER_BLOCK = 128;  // v2d: moved to sgx_gpu.h (shared with step 2's d_Fmax)
 constexpr int MAX_GRID_DIM_Y = 65535;  // CUDA limit on gridDim.y
 
+// Threshold tau for contribution to G[g] (docs/optimization_ideas.md, idea 2).
+// Currently using 1e-14, as that's what PySCF uses.
+constexpr double THRESHOLD = 1e-14; 
+
+
 // v1 signature:
 // __global__ void contract_potential_kernel(const Shell *shells, const double *exponents,
 //                                           const double *coefficients, const ShellPair *pairs,
@@ -39,10 +44,10 @@ constexpr int MAX_GRID_DIM_Y = 65535;  // CUDA limit on gridDim.y
 //                                           const double *F, double *G)
 // Idea 5: one instance per pair class, LA = l_i >= LB = l_j.
 template <int LA, int LB>
-__global__ void contract_potential_kernel(const Shell *shells, const ShellPair *pairs, int npairs,
+__global__ void contract_potential_kernel(const Shell *shells, int nshells, const ShellPair *pairs, int npairs,
                                           const PrimPair *prims, const double *hermite_E,
                                           const double *grid, int ngrid, int nao,
-                                          const double *F, double *G)
+                                          const double *F, const double *F_max, double *G)
 {
     const int g = blockIdx.x * blockDim.x + threadIdx.x;
     if (g >= ngrid)
@@ -51,6 +56,7 @@ __global__ void contract_potential_kernel(const Shell *shells, const ShellPair *
     const double r[3] = {grid[4 * (size_t)g], grid[4 * (size_t)g + 1], grid[4 * (size_t)g + 2]};
     const double *f = &F[(size_t)g * nao];
     double *row = &G[(size_t)g * nao];
+
 
     // Systems with more than 65535 pairs reuse each block for several pairs.
     for (int p = blockIdx.y; p < npairs; p += gridDim.y) {
@@ -61,6 +67,20 @@ __global__ void contract_potential_kernel(const Shell *shells, const ShellPair *
         // const int nj = ncart(sj.l);
         constexpr int ni = ncart(LA);
         constexpr int nj = ncart(LB);
+
+
+        // Idea 2: density screening on far away shells.
+        // For any pair (i, j) the maximum countribution is bounded by B_ij * max(F_max[i], F_max[j]),
+        // where F_max[s] is the maximum over column[s].
+        // Here each block is using their own local maximum, following how F_max is calculated in scale_rows_fmax_kernel.
+        // If this contribution is less than some threshold tau, we can skip adding to G for this shell pair for all points in the block.
+        const double fmax_i = F_max[(size_t)blockIdx.x * nshells + pair.i];
+        const double fmax_j = F_max[(size_t)blockIdx.x * nshells + pair.j];
+
+        const double bound = pair.bound * max(fmax_i, fmax_j);
+        if(bound <= THRESHOLD) {
+            continue;
+        }
 
         // double A[MAX_CART * MAX_CART];  // as1
         double A[ni * nj];
@@ -112,9 +132,9 @@ static void launch_class(const DeviceData &gpu)
     const dim3 threads(GRID_POINTS_PER_BLOCK);
     const dim3 blocks((gpu.ngrid + GRID_POINTS_PER_BLOCK - 1) / GRID_POINTS_PER_BLOCK,
                       std::min(npairs, MAX_GRID_DIM_Y));
-    contract_potential_kernel<LA, LB><<<blocks, threads>>>(gpu.d_shells, gpu.d_pairs + first, npairs,
+    contract_potential_kernel<LA, LB><<<blocks, threads>>>(gpu.d_shells, gpu.nshells, gpu.d_pairs + first, npairs,
                                                            gpu.d_prims, gpu.d_hermite_E, gpu.d_grid,
-                                                           gpu.ngrid, gpu.nao, gpu.d_F, gpu.d_G);
+                                                           gpu.ngrid, gpu.nao, gpu.d_F, gpu.d_Fmax, gpu.d_G);
     CUDA_CHECK(cudaGetLastError());
 }
 
