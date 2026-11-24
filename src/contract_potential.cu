@@ -29,7 +29,7 @@
 #include "pair_potential.h"
 #include "sgx_gpu.h"
 
-constexpr int GRID_POINTS_PER_BLOCK = 128;
+// constexpr int GRID_POINTS_PER_BLOCK = 128;  // v2d: moved to sgx_gpu.h (shared with step 2's d_Fmax)
 constexpr int MAX_GRID_DIM_Y = 65535;  // CUDA limit on gridDim.y
 
 // v1 signature:
