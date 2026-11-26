@@ -52,7 +52,6 @@ __global__ void contract_potential_kernel(const Shell *shells, int nshells, cons
     const double *f = &F[(size_t)g * nao];
     double *row = &G[(size_t)g * nao];
 
-
     // Systems with more than 65535 pairs reuse each block for several pairs.
     for (int p = blockIdx.y; p < npairs; p += gridDim.y) {
         const ShellPair pair = pairs[p];
@@ -63,19 +62,18 @@ __global__ void contract_potential_kernel(const Shell *shells, int nshells, cons
         constexpr int ni = ncart(LA);
         constexpr int nj = ncart(LB);
 
-
-        // Idea 2: density screening on far away shells.
-        // For any pair (i, j) the maximum countribution is bounded by B_ij * max(F_max[i], F_max[j]),
+        // Ideas 2 and 3: density screening on far away shells.
+        // For any pair (i, j) the maximum contribution is bounded by B_ij * max(F_max[i], F_max[j]),
         // where F_max[s] is the maximum over column[s].
         // Here each block is using their own local maximum, following how F_max is calculated in scale_rows_fmax_kernel.
-        // If this contribution is less than some threshold tau, we can skip adding to G for this shell pair for all points in the block.
+        // If this contribution is at most tau, we can skip adding to G for this shell pair for all points in the block.
         const double fmax_i = F_max[(size_t)blockIdx.x * nshells + pair.i];
         const double fmax_j = F_max[(size_t)blockIdx.x * nshells + pair.j];
 
         const double bound = pair.bound * max(fmax_i, fmax_j);
-        if(bound <= PRIM_PAIR_THRESHOLD) {
+        // if (bound <= PRIM_PAIR_THRESHOLD)  // v2f, idea 1's threshold
+        if (bound <= DENSITY_SCREEN_TAU)
             continue;
-        }
 
         // double A[MAX_CART * MAX_CART];  // as1
         double A[ni * nj];

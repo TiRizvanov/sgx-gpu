@@ -112,7 +112,8 @@ std::vector<ShellPair> make_shell_pairs(int nshells)
     for (int i = 0; i < nshells; ++i)
         for (int j = 0; j <= i; ++j)
             // pairs.push_back({i, j});  // v1, before ShellPair had prim_offset and nprim
-            pairs.push_back({i, j, -1, 0});
+            // pairs.push_back({i, j, -1, 0});  // v2e, before ShellPair had bound
+            pairs.push_back({i, j, -1, 0, 0.0});
     return pairs;
 }
 
@@ -160,7 +161,7 @@ PairData make_pair_data(const System &sys, double threshold)
                     const double pb = std::fabs(prefactor) * std::exp(-mu * ab2);
                     if (pb < threshold)
                         continue;
-                    
+
                     PrimPair pp;
                     pp.p = p;
                     pp.prefactor = prefactor;
@@ -193,10 +194,13 @@ PairData make_pair_data(const System &sys, double threshold)
                     );
                     const double s = 1.2 / std::sqrt(p);
 
-                    // |prefactor| * exp(-mu * |A-B|^2) * (|P-A| + s)^l_i * (|P-B| + s)^l_j
+                    // Idea 2: |prefactor| * exp(-mu * |A-B|^2) * (|P-A| + s)^l_i * (|P-B| + s)^l_j,
+                    // s about the width of the pair's charge cloud. Strict for two s shells
+                    // (F_0 <= 1); for p and d an estimate, and the K_ref check decides.
                     bound += pb * (int_pow(da + s, sa.l) * int_pow(db + s, sb.l));
                 }
             }
+            // Bound on the largest |A| times the terms in a row or column of A.
             bound *= std::max(ncart(la), ncart(lb));
             pair.bound = bound;
             ++data.all_shell_pairs;
