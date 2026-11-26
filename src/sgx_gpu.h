@@ -17,6 +17,15 @@
         } \
     } while (0)
 
+// Grid points per block of step 3 (blockIdx.x picks GRID_POINTS_PER_BLOCK
+// consecutive grid points). Step 2 computes d_Fmax over the same blocks, so
+// the screening of ideas 2 and 3 tests exactly the points a step 3 block
+// handles. Moved here from contract_potential.cu so the two cannot differ.
+constexpr int GRID_POINTS_PER_BLOCK = 128;
+
+// Number of grid blocks: rows of d_Fmax, and gridDim.x of step 3.
+inline int grid_blocks(int ngrid) { return (ngrid + GRID_POINTS_PER_BLOCK - 1) / GRID_POINTS_PER_BLOCK; }
+
 // Device copies of the inputs and the work arrays (d_ = device memory, as in
 // the homeworks); arrays are row-major like their host counterparts.
 struct DeviceData {
@@ -40,6 +49,16 @@ struct DeviceData {
     double *d_F;        // ngrid x nao
     double *d_G;        // ngrid x nao
     double *d_K;        // nao x nao
+    // Ideas 2 and 3 (docs/optimization_ideas.md): screening input, written by
+    // step 2 in every K build (scale_rows_fmax_kernel in sgx_gpu.cu).
+    //   d_Fmax[b * nshells + s] = max |F[g][mu]| over the grid points g of grid
+    //   block b (points b * GRID_POINTS_PER_BLOCK onward, the points that
+    //   blockIdx.x = b handles in step 3) and the functions mu of shell s.
+    // A step 3 block can skip pair (i, j) when
+    //   bound_ij * max(d_Fmax[b * nshells + i], d_Fmax[b * nshells + j]) < tau;
+    // the test gives the same answer for every thread of the block.
+    int *d_ao_shell;    // nao: the shell of each basis function
+    double *d_Fmax;     // grid_blocks(ngrid) x nshells
 };
 
 // Step 3 (contract_potential.cu): G[g][nu] = sum_sigma A_{nu sigma}(r_g) F[g][sigma].

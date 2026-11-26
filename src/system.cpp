@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include "pair_potential.h"
+#include "basis.h"
 
 static void fail(const std::string &message)
 {
@@ -111,7 +112,8 @@ std::vector<ShellPair> make_shell_pairs(int nshells)
     for (int i = 0; i < nshells; ++i)
         for (int j = 0; j <= i; ++j)
             // pairs.push_back({i, j});  // v1, before ShellPair had prim_offset and nprim
-            pairs.push_back({i, j, -1, 0});
+            // pairs.push_back({i, j, -1, 0});  // v2e, before ShellPair had bound
+            pairs.push_back({i, j, -1, 0, 0.0});
     return pairs;
 }
 
@@ -139,7 +141,8 @@ PairData make_pair_data(const System &sys, double threshold)
             const double ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
 
             // ShellPair pair{i, j, (int)data.prims.size(), 0};  // as1
-            ShellPair pair{ia, ib, (int)data.prims.size(), 0};
+            ShellPair pair{ia, ib, (int)data.prims.size(), 0, 0.0};
+            double bound = 0.0;
             for (int ip = 0; ip < sa.nprim; ++ip) {
                 const double alpha = sys.exponents[sa.prim_offset + ip];
                 const double ca = sys.coefficients[sa.prim_offset + ip];
@@ -154,7 +157,9 @@ PairData make_pair_data(const System &sys, double threshold)
                     const double p = alpha + beta;
                     const double mu = alpha * beta / p;
                     const double prefactor = 2.0 * PI / p * ca * cb;
-                    if (std::fabs(prefactor) * std::exp(-mu * ab2) < threshold)
+
+                    const double pb = std::fabs(prefactor) * std::exp(-mu * ab2);
+                    if (pb < threshold)
                         continue;
 
                     PrimPair pp;
@@ -176,8 +181,28 @@ PairData make_pair_data(const System &sys, double threshold)
                     }
                     data.prims.push_back(pp);
                     ++pair.nprim;
+
+                    const double da = std::sqrt(
+                        (pp.P[0] - sa.center[0]) * (pp.P[0] - sa.center[0]) +
+                        (pp.P[1] - sa.center[1]) * (pp.P[1] - sa.center[1]) +
+                        (pp.P[2] - sa.center[2]) * (pp.P[2] - sa.center[2])
+                    );
+                    const double db = std::sqrt(
+                        (pp.P[0] - sb.center[0]) * (pp.P[0] - sb.center[0]) +
+                        (pp.P[1] - sb.center[1]) * (pp.P[1] - sb.center[1]) +
+                        (pp.P[2] - sb.center[2]) * (pp.P[2] - sb.center[2])
+                    );
+                    const double s = 1.2 / std::sqrt(p);
+
+                    // Idea 2: |prefactor| * exp(-mu * |A-B|^2) * (|P-A| + s)^l_i * (|P-B| + s)^l_j,
+                    // s about the width of the pair's charge cloud. Strict for two s shells
+                    // (F_0 <= 1); for p and d an estimate, and the K_ref check decides.
+                    bound += pb * (int_pow(da + s, sa.l) * int_pow(db + s, sb.l));
                 }
             }
+            // Bound on the largest |A| times the terms in a row or column of A.
+            bound *= std::max(ncart(la), ncart(lb));
+            pair.bound = bound;
             ++data.all_shell_pairs;
             if (pair.nprim > 0)
                 data.pairs.push_back(pair);

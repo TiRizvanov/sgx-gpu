@@ -61,6 +61,7 @@ struct ShellPair {
     int j;
     int prim_offset;
     int nprim;
+    double bound;  // B_ij of idea 2 (make_pair_data); 0 from make_shell_pairs
 };
 
 // Everything about one pair of primitive Gaussians (alpha on shell i, beta on
@@ -86,3 +87,9 @@ struct PrimPair {
 // (the Boys function is at most 1); for p and d it is an estimate, and the
 // K_ref check decides.
 constexpr double PRIM_PAIR_THRESHOLD = 1e-14;
+
+// Idea 2 (docs/optimization_ideas.md): step 3 skips shell pair (i, j) on grid
+// block b when B_ij * max(Fmax[b][i], Fmax[b][j]) <= DENSITY_SCREEN_TAU. It
+// bounds the pair's contribution to G, not the error in K. Kept apart from
+// PRIM_PAIR_THRESHOLD (idea 1) so the two can be tuned on their own.
+constexpr double DENSITY_SCREEN_TAU = 1e-14;
