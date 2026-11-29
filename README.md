@@ -7,8 +7,10 @@ states the computation as a programming problem, with sizes and timings.
 [docs/optimization_ideas.md](docs/optimization_ideas.md) explains how v1
 works and lists what can be skipped or simplified, measured on our systems.
 
-Status: reference data, a CPU reference and a correct GPU baseline (v1) are
-in place. Everything after v1 in the proposal's optimization plan is open.
+Status: reference data, a CPU reference, the GPU code with ideas 1 to 5 of
+[docs/optimization_ideas.md](docs/optimization_ideas.md) (v1 to v2f in
+`log.txt`), and a Python wrapper that runs it inside PySCF and GPU4PySCF SCF
+calculations (py1). Idea 6 needs the wrapper and comes next.
 
 ## Quick start
 
@@ -61,6 +63,41 @@ The batch scripts also stop if a command fails.
 `make test-regressions` checks repeated-build failures and batch-script exit
 codes using a C++ compiler and Python 3, without CUDA or Slurm.
 
+## In an SCF calculation (Python)
+
+`make libsgx_gpu.so` builds the same GPU code as a shared library with a C
+API (`src/sgx_lib.h`). `python/sgx_gpu.py` loads it with ctypes and plugs it
+into an SCF object, as `pyscf.sgx.sgx_fit` does with PySCF's own sgX:
+
+```python
+import sys; sys.path.insert(0, "python")
+from pyscf import gto, scf
+import sgx_gpu
+
+mol = gto.M(atom="...", basis="6-31g*", cart=True)
+mf = sgx_gpu.sgx_gpu_fit(scf.RHF(mol))     # or dft.RKS(mol, xc="B3LYP"), scf.UHF(mol), ...
+mf.kernel()
+```
+
+K comes from the GPU on the grid `pyscf.sgx` uses (level 2 by default); J
+and the XC potential come from the SCF class. The same call takes a GPU4PySCF
+object (`gpu4pyscf.scf.RHF(mol)`), whose density matrices then stay on the
+GPU. s, p and d shells, Cartesian or spherical, Hartree-Fock and global
+hybrids; no range-separated exchange.
+
+```
+make libsgx_gpu.so
+PYTHON=<python with PySCF> sbatch scripts/run_python.sbatch   # tests, then SCF benchmarks
+srun --gres=gpu:1 <python> tools/scf_benchmark.py water16_631gs --reference
+```
+
+`tests/test_python.py` compares the wrapper's K with `k_ref.bin` on every
+system and its SCF energies with `pyscf.sgx` (tolerance 1e-8 Ha). The
+benchmark prints the time of every K build of one SCF and a `RESULT_SCF`
+line. The Python needs PySCF (`tools/requirements.txt`); for GPU4PySCF add
+`pip install gpu4pyscf-cuda12x`, which brings CuPy. Without them the CuPy
+and GPU4PySCF tests are skipped.
+
 ## Layout
 
 ```
@@ -71,11 +108,14 @@ src/pair_potential.h      step 3 math: pair potential of two shells at a point
 src/system.h, .cpp        reads data/<system>/
 src/harness.h, .cpp       options, timing table, check against K_ref
 src/sgx_cpu.cpp           sgx_cpu: CPU reference, all four steps, OpenMP
-src/sgx_gpu.h             what the two GPU files share: CUDA_CHECK, DeviceData
-src/sgx_gpu.cu            sgx_gpu: memory, steps 1, 2, 4 (cuBLAS), CUDA-event timing
+src/sgx_gpu.h             what the GPU files share: CUDA_CHECK, DeviceData, the pipeline
+src/sgx_gpu.cu            pipeline: memory, steps 1, 2, 4 (cuBLAS), CUDA-event timing
 src/contract_potential.cu step 3 kernel: the one to optimize
-tools/                    PySCF scripts: export systems, CPU timings, work estimate
-scripts/                  Slurm jobs: run every system, profile one
+src/sgx_gpu_main.cu       sgx_gpu: the driver (data/ files, repeated builds, checks)
+src/sgx_lib.h, .cu        libsgx_gpu.so: C API of the pipeline for Python
+python/sgx_gpu.py         ctypes wrapper: sgx_gpu_fit(mf) for PySCF and GPU4PySCF
+tools/                    PySCF scripts: export systems, CPU timings, work estimate, SCF benchmark
+scripts/                  Slurm jobs: run every system, profile one, Python tests and SCF benchmark
 data/                     exported test systems
 log.txt                   optimization log, one entry per version
 ```
@@ -181,5 +221,5 @@ The four tracks of the proposal and their entry points:
 |---|---|
 | integral kernels: Boys function, s/p/d pair classes | `src/pair_potential.h`, `src/boys.h` |
 | tiling, reductions, screening, scan compaction | `src/contract_potential.cu` |
-| pipeline, streams, bindings, profiling, benchmarks | `src/sgx_gpu.cu`, `scripts/` |
+| pipeline, streams, bindings, profiling, benchmarks | `src/sgx_gpu.cu`, `src/sgx_lib.cu`, `python/`, `scripts/` |
 | chemistry, reference data, accuracy study | `tools/` |

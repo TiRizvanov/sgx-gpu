@@ -8,3 +8,4 @@ sgx_cpu_pairs
 make.out
 *.out
 reports/
+libsgx_gpu.so

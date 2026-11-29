@@ -84,6 +84,21 @@ class BatchScripts(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("./sgx_gpu:", result.stderr)
 
+    def test_python_script_runs_tests_then_each_benchmark(self):
+        # A fake PYTHON that prints its script and system, and fails on FAIL_ON.
+        write_executable(self.work / "python", 'echo "$1" "${2:-}"\n'
+                         'if [[ "$1 ${2:-}" == "$FAIL_ON" ]]; then exit 5; fi\n')
+        script = str(ROOT / "scripts/run_python.sbatch")
+        python = str(self.work / "python")
+        for fail_on, status, expected in (
+                ("none", 0, ["tests/test_python.py", "tools/scf_benchmark.py a", "tools/scf_benchmark.py b"]),
+                ("tests/test_python.py ", 5, ["tests/test_python.py"]),
+                ("tools/scf_benchmark.py a", 5, ["tests/test_python.py", "tools/scf_benchmark.py a"])):
+            with self.subTest(fail_on=fail_on):
+                result = run(["bash", script, "a", "b"], self.work, PYTHON=python, FAIL_ON=fail_on)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual([line.strip() for line in result.stdout.splitlines() if line.strip()], expected)
+
     def test_profile_script_success_and_failures(self):
         cuda = self.work / "cuda"
         (cuda / "bin").mkdir(parents=True)

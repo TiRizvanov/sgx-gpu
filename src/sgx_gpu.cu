@@ -1,30 +1,17 @@
-// GPU pipeline and driver. Steps 1, 2 and 4 are here; step 3 is in
-// contract_potential.cu.
-// Usage: sgx_gpu <system dir> [--repeat N] [--tol X]
-// Run it on a GPU node, e.g. srun --gres=gpu:1 ./sgx_gpu data/water16_631gs
+// GPU pipeline: memory, steps 1, 2 and 4, and one timed K build. Step 3 is in
+// contract_potential.cu. Until py1 this file also held the sgx_gpu driver
+// (main and check_fmax, now in sgx_gpu_main.cu); without them, libsgx_gpu.so
+// (sgx_lib.cu) links the same pipeline.
 
 #include "sgx_gpu.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <vector>
 
-#include <cublas_v2.h>
-
 #include "basis.h"
-#include "harness.h"
-#include "system.h"
 
-#define CUBLAS_CHECK(call) \
-    do { \
-        cublasStatus_t status = (call); \
-        if (status != CUBLAS_STATUS_SUCCESS) { \
-            fprintf(stderr, "cuBLAS error at %s:%d: status %d\n", __FILE__, __LINE__, \
-                    (int)status); \
-            exit(EXIT_FAILURE); \
-        } \
-    } while (0)
+// CUBLAS_CHECK moved to sgx_gpu.h (py1).
 
 constexpr int THREADS_PER_BLOCK = 256;
 
@@ -110,22 +97,54 @@ __global__ void __launch_bounds__(FMAX_MAX_THREADS)
     }
 }
 
-template <typename T>
-static T *to_device(const std::vector<T> &h_values)
+// Threads per side of a symmetrize_kernel block: dim3 tiles of K, as for the
+// matrices in the homeworks.
+constexpr int SYMMETRIZE_TILE = 16;
+
+// K = (K + K^T) / 2 in place, the same expression as symmetrize() in
+// harness.cpp. The thread of element (i, j) below the diagonal writes both
+// (i, j) and (j, i), so every element has one writer. py1 moved this from the
+// host to the end of step 4, so that a K built for Python can stay on the GPU.
+// The read of (j, i) is not coalesced, but K is only nao x nao.
+__global__ void symmetrize_kernel(double *K, int n)
 {
-    T *d_values = nullptr;
-    CUDA_CHECK(cudaMalloc((void **)&d_values, h_values.size() * sizeof(T)));
+    const int i = blockIdx.y * blockDim.y + threadIdx.y;
+    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n || j >= i)
+        return;
+    const double mean = 0.5 * (K[(size_t)i * n + j] + K[(size_t)j * n + i]);
+    K[(size_t)i * n + j] = mean;
+    K[(size_t)j * n + i] = mean;
+}
+
+// cudaMalloc of count elements. d_values is set only once the allocation has
+// succeeded, so its owner never holds a pointer that cudaFree does not know.
+template <typename T>
+static void device_alloc(T *&d_values, size_t count)
+{
+    T *d_new = nullptr;
+    CUDA_CHECK(cudaMalloc((void **)&d_new, count * sizeof(T)));
+    d_values = d_new;
+}
+
+// static T *to_device(const std::vector<T> &h_values)  // v2f: returned the pointer, lost on a failed copy
+// Allocates d_values and copies h_values into it; d_values belongs to its
+// owner before the copy starts, so a failed copy leaks nothing.
+template <typename T>
+static void to_device(const std::vector<T> &h_values, T *&d_values)
+{
+    device_alloc(d_values, h_values.size());
     CUDA_CHECK(cudaMemcpy(d_values, h_values.data(), h_values.size() * sizeof(T), cudaMemcpyHostToDevice));
-    return d_values;
 }
 
 // Copies basis, grid and shell pairs to the GPU and allocates the work
 // arrays. Done once per system: in an SCF calculation only the density
 // matrix changes between K builds.
 // static DeviceData upload_system(const System &sys, const std::vector<ShellPair> &pairs)  // v1
-static DeviceData upload_system(const System &sys, const PairData &pair_data)
+// static DeviceData upload_system(const System &sys, const PairData &pair_data)  // v2f
+void upload_system(const System &sys, const PairData &pair_data, DeviceData &gpu)
 {
-    DeviceData gpu;
+    // DeviceData gpu;  // v2f: a local, returned when complete
     gpu.nao = sys.nao;
     gpu.ngrid = sys.ngrid;
     gpu.nshells = (int)sys.shells.size();
@@ -134,67 +153,102 @@ static DeviceData upload_system(const System &sys, const PairData &pair_data)
     // gpu.npairs_ss = (int)pair_data.n_ss;  // as1
     // gpu.npairs_ps = (int)pair_data.n_ps;
     std::copy(pair_data.class_offset, pair_data.class_offset + NPAIR_CLASSES + 1, gpu.class_offset);
-    gpu.d_shells = to_device(sys.shells);
+    // gpu.d_shells = to_device(sys.shells);  // v2f, and likewise for every array below
+    to_device(sys.shells, gpu.d_shells);
     // Not read by the idea 1 kernel (it uses d_prims and d_hermite_E); kept so
     // the commented-out v1 kernel call in contract_potential.cu can be restored.
-    gpu.d_exponents = to_device(sys.exponents);
-    gpu.d_coefficients = to_device(sys.coefficients);
+    to_device(sys.exponents, gpu.d_exponents);
+    to_device(sys.coefficients, gpu.d_coefficients);
     // gpu.d_pairs = to_device(pairs);  // v1
-    gpu.d_pairs = to_device(pair_data.pairs);
-    gpu.d_prims = to_device(pair_data.prims);
-    gpu.d_hermite_E = to_device(pair_data.hermite_E);
-    gpu.d_grid = to_device(sys.grid);
+    to_device(pair_data.pairs, gpu.d_pairs);
+    to_device(pair_data.prims, gpu.d_prims);
+    to_device(pair_data.hermite_E, gpu.d_hermite_E);
+    to_device(sys.grid, gpu.d_grid);
 
     // Ideas 2 and 3: the shell of every basis function, for d_Fmax.
     std::vector<int> h_ao_shell(gpu.nao, -1);
     for (int s = 0; s < gpu.nshells; ++s)
         for (int k = 0; k < ncart(sys.shells[s].l); ++k)
             h_ao_shell[sys.shells[s].ao_offset + k] = s;
-    if (std::find(h_ao_shell.begin(), h_ao_shell.end(), -1) != h_ao_shell.end()) {
-        fprintf(stderr, "Error: the shells do not cover all %d basis functions\n", gpu.nao);
-        exit(EXIT_FAILURE);
-    }
-    gpu.d_ao_shell = to_device(h_ao_shell);
-    CUDA_CHECK(cudaMalloc((void **)&gpu.d_Fmax, (size_t)grid_blocks(gpu.ngrid) * gpu.nshells * sizeof(double)));
+    // if (std::find(h_ao_shell.begin(), h_ao_shell.end(), -1) != h_ao_shell.end()) {  // v2f
+    //     fprintf(stderr, "Error: the shells do not cover all %d basis functions\n", gpu.nao);
+    //     exit(EXIT_FAILURE);
+    // }
+    if (std::find(h_ao_shell.begin(), h_ao_shell.end(), -1) != h_ao_shell.end())
+        throw std::runtime_error("the shells do not cover all " + std::to_string(gpu.nao) + " basis functions");
+    // gpu.d_ao_shell = to_device(h_ao_shell);  // v2f
+    // CUDA_CHECK(cudaMalloc((void **)&gpu.d_Fmax, (size_t)grid_blocks(gpu.ngrid) * gpu.nshells * sizeof(double)));
+    to_device(h_ao_shell, gpu.d_ao_shell);
+    device_alloc(gpu.d_Fmax, (size_t)grid_blocks(gpu.ngrid) * gpu.nshells);
 
-    const size_t grid_bytes = (size_t)gpu.ngrid * gpu.nao * sizeof(double);
-    const size_t k_bytes = (size_t)gpu.nao * gpu.nao * sizeof(double);
-    CUDA_CHECK(cudaMalloc((void **)&gpu.d_density, k_bytes));
-    CUDA_CHECK(cudaMalloc((void **)&gpu.d_X, grid_bytes));
-    CUDA_CHECK(cudaMalloc((void **)&gpu.d_F, grid_bytes));
-    CUDA_CHECK(cudaMalloc((void **)&gpu.d_G, grid_bytes));
-    CUDA_CHECK(cudaMalloc((void **)&gpu.d_K, k_bytes));
-    return gpu;
+    // v2f:
+    // const size_t grid_bytes = (size_t)gpu.ngrid * gpu.nao * sizeof(double);
+    // const size_t k_bytes = (size_t)gpu.nao * gpu.nao * sizeof(double);
+    // CUDA_CHECK(cudaMalloc((void **)&gpu.d_density, k_bytes));
+    // CUDA_CHECK(cudaMalloc((void **)&gpu.d_X, grid_bytes));
+    // CUDA_CHECK(cudaMalloc((void **)&gpu.d_F, grid_bytes));
+    // CUDA_CHECK(cudaMalloc((void **)&gpu.d_G, grid_bytes));
+    // CUDA_CHECK(cudaMalloc((void **)&gpu.d_K, k_bytes));
+    // return gpu;
+    const size_t grid_elements = (size_t)gpu.ngrid * gpu.nao;
+    const size_t k_elements = (size_t)gpu.nao * gpu.nao;
+    device_alloc(gpu.d_density, k_elements);
+    device_alloc(gpu.d_X, grid_elements);
+    device_alloc(gpu.d_F, grid_elements);
+    device_alloc(gpu.d_G, grid_elements);
+    device_alloc(gpu.d_K, k_elements);
 }
 
-static void free_device(DeviceData &gpu)
+// v2f:
+// static void free_device(DeviceData &gpu)
+// {
+//     CUDA_CHECK(cudaFree(gpu.d_shells));
+//     ... and the same for each array in d_arrays below
+// }
+cudaError_t free_device(DeviceData &gpu) noexcept
 {
-    CUDA_CHECK(cudaFree(gpu.d_shells));
-    CUDA_CHECK(cudaFree(gpu.d_exponents));
-    CUDA_CHECK(cudaFree(gpu.d_coefficients));
-    CUDA_CHECK(cudaFree(gpu.d_pairs));
-    CUDA_CHECK(cudaFree(gpu.d_prims));
-    CUDA_CHECK(cudaFree(gpu.d_hermite_E));
-    CUDA_CHECK(cudaFree(gpu.d_grid));
-    CUDA_CHECK(cudaFree(gpu.d_density));
-    CUDA_CHECK(cudaFree(gpu.d_X));
-    CUDA_CHECK(cudaFree(gpu.d_F));
-    CUDA_CHECK(cudaFree(gpu.d_G));
-    CUDA_CHECK(cudaFree(gpu.d_K));
-    CUDA_CHECK(cudaFree(gpu.d_ao_shell));
-    CUDA_CHECK(cudaFree(gpu.d_Fmax));
+    void *d_arrays[] = {gpu.d_shells, gpu.d_exponents, gpu.d_coefficients, gpu.d_pairs, gpu.d_prims,
+                        gpu.d_hermite_E, gpu.d_grid, gpu.d_density, gpu.d_X, gpu.d_F,
+                        gpu.d_G, gpu.d_K, gpu.d_ao_shell, gpu.d_Fmax};
+    cudaError_t first_error = cudaSuccess;
+    // cudaFree(nullptr) does nothing, so a part-filled DeviceData is freed the same way.
+    for (void *d_array : d_arrays) {
+        const cudaError_t err = cudaFree(d_array);
+        if (first_error == cudaSuccess)
+            first_error = err;
+    }
+    gpu = DeviceData();
+    return first_error;
 }
 
-static double elapsed_ms(cudaEvent_t from, cudaEvent_t to)
+// A CUDA event that is destroyed on every way out of its scope (py1): a K
+// build can now throw back into Python, and must not leak its events there.
+class CudaEvent {
+public:
+    CudaEvent() { CUDA_CHECK(cudaEventCreate(&event_)); }
+    ~CudaEvent() { report_cleanup_error(cudaEventDestroy(event_), "cudaEventDestroy"); }
+    CudaEvent(const CudaEvent &) = delete;
+    CudaEvent &operator=(const CudaEvent &) = delete;
+    cudaEvent_t get() const { return event_; }
+
+private:
+    cudaEvent_t event_ = nullptr;
+};
+
+// static double elapsed_ms(cudaEvent_t from, cudaEvent_t to)  // v2f
+static double elapsed_ms(const CudaEvent &from, const CudaEvent &to)
 {
     float ms = 0.0f;
-    CUDA_CHECK(cudaEventElapsedTime(&ms, from, to));
+    CUDA_CHECK(cudaEventElapsedTime(&ms, from.get(), to.get()));
     return ms;
 }
 
 // One K build: upload P, steps 1 to 4, download K. Timed with CUDA events.
-// K is symmetrized on the host after the timed region.
-static StepTimes sgx_gpu(const System &sys, DeviceData &gpu, cublasHandle_t cublas, std::vector<double> &h_K)
+// v2f symmetrized K on the host after the timed region; py1 does it on the
+// GPU at the end of step 4 (symmetrize_kernel), as sgx_cpu does in its step 4.
+// v2f:
+// static StepTimes sgx_gpu(const System &sys, DeviceData &gpu, cublasHandle_t cublas, std::vector<double> &h_K)
+StepTimes build_k(const DeviceData &gpu, cublasHandle_t cublas, const double *density, double *k)
 {
     const int nao = gpu.nao;
     const int ngrid = gpu.ngrid;
@@ -204,19 +258,19 @@ static StepTimes sgx_gpu(const System &sys, DeviceData &gpu, cublasHandle_t cubl
     const double zero = 0.0;
 
     // start, after upload, after steps 1 to 4, after download
-    cudaEvent_t events[7];
-    for (cudaEvent_t &event : events)
-        CUDA_CHECK(cudaEventCreate(&event));
+    // cudaEvent_t events[7];  // v2f: created and destroyed by hand
+    CudaEvent events[7];
 
-    CUDA_CHECK(cudaEventRecord(events[0]));
-    CUDA_CHECK(cudaMemcpy(gpu.d_density, sys.density.data(), k_bytes, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaEventRecord(events[1]));
+    CUDA_CHECK(cudaEventRecord(events[0].get()));
+    // CUDA_CHECK(cudaMemcpy(gpu.d_density, sys.density.data(), k_bytes, cudaMemcpyHostToDevice));  // v2f
+    CUDA_CHECK(cudaMemcpy(gpu.d_density, density, k_bytes, cudaMemcpyDefault));
+    CUDA_CHECK(cudaEventRecord(events[1].get()));
 
     // Step 1
     eval_basis_kernel<<<(ngrid + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK, THREADS_PER_BLOCK>>>(
         gpu.d_shells, gpu.nshells, gpu.d_exponents, gpu.d_coefficients, gpu.d_grid, ngrid, nao, gpu.d_X);
     CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaEventRecord(events[2]));
+    CUDA_CHECK(cudaEventRecord(events[2].get()));
 
     // Step 2: F = X P, then row g times w_g (and d_Fmax, ideas 2 and 3).
     // cuBLAS is column-major, and a row-major m x n array read as column-major
@@ -232,26 +286,33 @@ static StepTimes sgx_gpu(const System &sys, DeviceData &gpu, cublasHandle_t cubl
     scale_rows_fmax_kernel<<<grid_blocks(ngrid), fmax_threads>>>(gpu.d_F, gpu.d_grid, ngrid, nao,
                                                                  gpu.d_ao_shell, gpu.nshells, gpu.d_Fmax);
     CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaEventRecord(events[3]));
+    CUDA_CHECK(cudaEventRecord(events[3].get()));
 
     // Step 3
     CUDA_CHECK(cudaMemset(gpu.d_G, 0, grid_elements * sizeof(double)));
     contract_potential(gpu);
     CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaEventRecord(events[4]));
+    CUDA_CHECK(cudaEventRecord(events[4].get()));
 
     // Step 4: row-major K = X^T G is the column-major product K^T = G^T X,
     // where G^T is the column-major view of the G buffer and X comes from the
     // X buffer with a transpose.
     CUBLAS_CHECK(cublasDgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, nao, nao, ngrid, &one, gpu.d_G, nao, gpu.d_X,
                             nao, &zero, gpu.d_K, nao));
-    CUDA_CHECK(cudaEventRecord(events[5]));
+    const int ntiles = (nao + SYMMETRIZE_TILE - 1) / SYMMETRIZE_TILE;
+    const dim3 tile(SYMMETRIZE_TILE, SYMMETRIZE_TILE);
+    const dim3 tiles(ntiles, ntiles);
+    symmetrize_kernel<<<tiles, tile>>>(gpu.d_K, nao);
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaEventRecord(events[5].get()));
 
-    h_K.resize((size_t)nao * nao);
-    CUDA_CHECK(cudaMemcpy(h_K.data(), gpu.d_K, k_bytes, cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaEventRecord(events[6]));
-    CUDA_CHECK(cudaEventSynchronize(events[6]));
-    symmetrize(h_K, nao);
+    // h_K.resize((size_t)nao * nao);  // v2f
+    // CUDA_CHECK(cudaMemcpy(h_K.data(), gpu.d_K, k_bytes, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(k, gpu.d_K, k_bytes, cudaMemcpyDefault));
+    CUDA_CHECK(cudaEventRecord(events[6].get()));
+    // A copy into device memory does not block the host; this wait covers both kinds of k.
+    CUDA_CHECK(cudaEventSynchronize(events[6].get()));
+    // symmetrize(h_K, nao);  // v2f, now symmetrize_kernel in step 4
 
     StepTimes times;
     times.upload = elapsed_ms(events[0], events[1]);
@@ -261,113 +322,7 @@ static StepTimes sgx_gpu(const System &sys, DeviceData &gpu, cublasHandle_t cubl
     times.build_k = elapsed_ms(events[4], events[5]);
     times.download = elapsed_ms(events[5], events[6]);
     times.total = elapsed_ms(events[0], events[6]);
-
-    for (cudaEvent_t &event : events)
-        CUDA_CHECK(cudaEventDestroy(event));
+    // for (cudaEvent_t &event : events)  // v2f; CudaEvent destroys its event
+    //     CUDA_CHECK(cudaEventDestroy(event));
     return times;
-}
-
-// Ideas 2 and 3: checks d_Fmax against max |F| recomputed on the host from
-// d_F, which step 2 leaves in place (steps 3 and 4 only read it). The test is
-// exact equality: a maximum involves no rounding, and the kernel takes it of
-// the very values it stores in F. Outside the timed region.
-static bool check_fmax(const System &sys, const DeviceData &gpu, bool print_details)
-{
-    const int nao = gpu.nao;
-    const int nshells = gpu.nshells;
-    const int nblocks = grid_blocks(gpu.ngrid);
-    std::vector<double> h_F((size_t)gpu.ngrid * nao);
-    std::vector<double> h_Fmax((size_t)nblocks * nshells);
-    CUDA_CHECK(cudaMemcpy(h_F.data(), gpu.d_F, h_F.size() * sizeof(double), cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaMemcpy(h_Fmax.data(), gpu.d_Fmax, h_Fmax.size() * sizeof(double), cudaMemcpyDeviceToHost));
-
-    size_t mismatches = 0;
-    double largest = 0.0;
-    for (int b = 0; b < nblocks; ++b) {
-        const int g_end = std::min((b + 1) * GRID_POINTS_PER_BLOCK, gpu.ngrid);
-        for (int s = 0; s < nshells; ++s) {
-            const Shell &shell = sys.shells[s];
-            double m = 0.0;
-            for (int g = b * GRID_POINTS_PER_BLOCK; g < g_end; ++g)
-                for (int k = 0; k < ncart(shell.l); ++k)
-                    m = std::max(m, std::fabs(h_F[(size_t)g * nao + shell.ao_offset + k]));
-            if (h_Fmax[(size_t)b * nshells + s] != m)
-                ++mismatches;
-            largest = std::max(largest, m);
-        }
-    }
-    const bool pass = mismatches == 0;
-    if (print_details || !pass)
-        printf("check d_Fmax (ideas 2 and 3): %d grid blocks x %d shells, %zu differ from max |F| on the host, "
-               "largest %.3e  %s\n",
-               nblocks, nshells, mismatches, largest, pass ? "PASS" : "FAIL");
-    return pass;
-}
-
-int main(int argc, char **argv)
-{
-    Options opt = parse_options(argc, argv, 3);
-
-    System sys;
-    load_system(opt.dir, sys);
-    // v1:
-    // std::vector<ShellPair> pairs = make_shell_pairs((int)sys.shells.size());
-    // print_system(sys, (int)pairs.size());
-    // Idea 1: the pair data is built once per system, outside the timed K
-    // builds (in an SCF it is reused by every iteration), so it counts as setup.
-    const auto setup_start = std::chrono::steady_clock::now();
-    PairData pair_data = make_pair_data(sys);
-    const double pair_data_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - setup_start).count();
-    print_system(sys, (int)pair_data.all_shell_pairs);
-    print_pair_data(pair_data);
-
-    cudaDeviceProp prop;
-    CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
-    printf("device %s (sm_%d%d)\n", prop.name, prop.major, prop.minor);
-
-    // const auto setup_start = std::chrono::steady_clock::now();  // v1: started here
-    // DeviceData gpu = upload_system(sys, pairs);  // v1
-    const auto upload_start = std::chrono::steady_clock::now();
-    DeviceData gpu = upload_system(sys, pair_data);
-    cublasHandle_t cublas;
-    CUBLAS_CHECK(cublasCreate(&cublas));
-    // const double setup_ms =
-    //     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - setup_start).count();
-    // printf("setup (upload basis and grid, allocate, cuBLAS handle): %.1f ms; X, F, G use 3 x %.1f MB\n",
-    //        setup_ms, (double)sys.ngrid * sys.nao * sizeof(double) / 1e6);
-    const double setup_ms =
-        pair_data_ms +
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - upload_start).count();
-    printf("setup (pair data %.1f ms, upload basis and grid, allocate, cuBLAS handle): %.1f ms; "
-           "X, F, G use 3 x %.1f MB\n",
-           pair_data_ms, setup_ms, (double)sys.ngrid * sys.nao * sizeof(double) / 1e6);
-
-    std::vector<double> h_K;
-    std::vector<StepTimes> runs;
-    bool fmax_pass = true;  // ideas 2 and 3
-    for (int run = 0; run < opt.repeats; ++run) {
-        runs.push_back(sgx_gpu(sys, gpu, cublas, h_K));
-        // Check outside the timed region, before the next build overwrites h_K.
-        if (!check_result(sys, h_K, opt.tolerance, false).pass) {
-            fprintf(stderr, "Correctness check failed on run %d of %d\n", run + 1, opt.repeats);
-            break;
-        }
-        if (!check_fmax(sys, gpu, run == 0)) {
-            fprintf(stderr, "d_Fmax check failed on run %d of %d\n", run + 1, opt.repeats);
-            fmax_pass = false;
-            break;
-        }
-    }
-
-    StepTimes median = median_run(runs);
-    print_times(median, (int)runs.size());
-    CheckResult check = check_result(sys, h_K, opt.tolerance);
-    // A wrong d_Fmax fails the run even though K itself is still right.
-    check.pass = check.pass && fmax_pass;
-    print_result_line(sys, median, check);
-
-    CUBLAS_CHECK(cublasDestroy(cublas));
-    free_device(gpu);
-    return check.pass ? 0 : 1;
 }
