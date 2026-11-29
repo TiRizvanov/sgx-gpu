@@ -99,7 +99,8 @@ static int run_builds(const Options &opt)
     bool fmax_pass = true;  // ideas 2 and 3
     for (int run = 0; run < opt.repeats; ++run) {
         // runs.push_back(sgx_gpu(sys, gpu, cublas, h_K));  // v2f
-        runs.push_back(build_k(gpu, cublas, sys.density.data(), h_K.data()));
+        // runs.push_back(build_k(gpu, cublas, sys.density.data(), h_K.data()));  // py1
+        runs.push_back(build_k(gpu, cublas, sys.density.data(), h_K.data(), BasisValues::evaluate));
         // Check outside the timed region, before the next build overwrites h_K.
         if (!check_result(sys, h_K, opt.tolerance, false).pass) {
             fprintf(stderr, "Correctness check failed on run %d of %d\n", run + 1, opt.repeats);

@@ -243,12 +243,22 @@ static double elapsed_ms(const CudaEvent &from, const CudaEvent &to)
     return ms;
 }
 
+// Step 1 on its own since py2, so the Python library can run it once.
+void eval_basis(const DeviceData &gpu)
+{
+    eval_basis_kernel<<<(gpu.ngrid + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK, THREADS_PER_BLOCK>>>(
+        gpu.d_shells, gpu.nshells, gpu.d_exponents, gpu.d_coefficients, gpu.d_grid, gpu.ngrid, gpu.nao, gpu.d_X);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 // One K build: upload P, steps 1 to 4, download K. Timed with CUDA events.
 // v2f symmetrized K on the host after the timed region; py1 does it on the
 // GPU at the end of step 4 (symmetrize_kernel), as sgx_cpu does in its step 4.
 // v2f:
 // static StepTimes sgx_gpu(const System &sys, DeviceData &gpu, cublasHandle_t cublas, std::vector<double> &h_K)
-StepTimes build_k(const DeviceData &gpu, cublasHandle_t cublas, const double *density, double *k)
+// StepTimes build_k(const DeviceData &gpu, cublasHandle_t cublas, const double *density, double *k)  // py1
+StepTimes build_k(const DeviceData &gpu, cublasHandle_t cublas, const double *density, double *k,
+                  BasisValues basis)
 {
     const int nao = gpu.nao;
     const int ngrid = gpu.ngrid;
@@ -267,9 +277,11 @@ StepTimes build_k(const DeviceData &gpu, cublasHandle_t cublas, const double *de
     CUDA_CHECK(cudaEventRecord(events[1].get()));
 
     // Step 1
-    eval_basis_kernel<<<(ngrid + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK, THREADS_PER_BLOCK>>>(
-        gpu.d_shells, gpu.nshells, gpu.d_exponents, gpu.d_coefficients, gpu.d_grid, ngrid, nao, gpu.d_X);
-    CUDA_CHECK(cudaGetLastError());
+    // eval_basis_kernel<<<(ngrid + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK, THREADS_PER_BLOCK>>>(  // py1
+    //     gpu.d_shells, gpu.nshells, gpu.d_exponents, gpu.d_coefficients, gpu.d_grid, ngrid, nao, gpu.d_X);
+    // CUDA_CHECK(cudaGetLastError());
+    if (basis == BasisValues::evaluate)
+        eval_basis(gpu);
     CUDA_CHECK(cudaEventRecord(events[2].get()));
 
     // Step 2: F = X P, then row g times w_g (and d_Fmax, ideas 2 and 3).

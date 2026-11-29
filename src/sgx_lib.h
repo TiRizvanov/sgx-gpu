@@ -41,7 +41,14 @@ int sgx_create(int nao, int nshells, const int *shells, const double *centers, i
 
 // k = K of density, symmetrized. Both are nao x nao, row-major, and each may
 // be host or device memory; nao must be the context's. times may be NULL.
+// The basis values X are computed once, by sgx_create (py2, idea 6).
 int sgx_build_k(SgxContext *context, int nao, const double *density, double *k, SgxTimes *times);
+
+// *fraction = the share of (grid block, shell pair) tasks that step 3 of the
+// last sgx_build_k skipped (density screening, docs/optimization_ideas.md
+// ideas 2 and 3). A diagnostic, outside any timed region: it copies the
+// screening input to the host and repeats the kernel's test there.
+int sgx_skipped_fraction(const SgxContext *context, double *fraction);
 
 // Frees the context and its GPU memory. NULL is allowed.
 void sgx_destroy(SgxContext *context);

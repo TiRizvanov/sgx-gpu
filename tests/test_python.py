@@ -137,6 +137,17 @@ class ExchangeMatrix(unittest.TestCase):
         self.assertIsInstance(k, cupy.ndarray)
         self.assertLessEqual(np.abs(k.get() - k_ref).max(), K_TOL)
 
+    def test_skipped_fraction(self):
+        mol, grid, dm, _ = read_system("water4_631gs")
+        builder = sgx_gpu.SGXGPU(mol, grid=(grid[:, :3], grid[:, 3])).build()
+        with self.assertRaisesRegex(RuntimeError, "has not built a K yet"):
+            builder._context.skipped_fraction()
+        self.assertEqual(builder.skipped_fraction(np.zeros_like(dm)), 1.0)
+        fraction = builder.skipped_fraction(dm)
+        self.assertGreater(fraction, 0.0)
+        self.assertLess(fraction, 1.0)
+        self.assertGreater(builder.skipped_fraction(1e-6 * dm), fraction)
+
     def test_geometry_changed_in_place_rebuilds_the_context(self):
         mol = build_molecule("water1_631gs")
         dm = scf.RHF(mol).get_init_guess()
@@ -151,8 +162,11 @@ class ExchangeMatrix(unittest.TestCase):
         context = sgx_gpu.SGXGPU(mol, grid=(grid[:, :3], grid[:, 3])).build()._context
         library = sgx_gpu.library()
         k = np.empty_like(dm)
+        context.build_k(dm, k)
         with self.assertRaisesRegex(RuntimeError, "nao is 20, the context has 19"):
             sgx_gpu._check(library.sgx_build_k(context._handle, 20, dm.ctypes.data, k.ctypes.data, None))
+        with self.assertRaisesRegex(RuntimeError, "has not built a K yet"):  # the failed build counts
+            context.skipped_fraction()
         shells, centers, exponents, coefficients = sgx_gpu.cartesian_shells(mol)
         shells[0, 0] = 3
         handle = ctypes.c_void_p()
@@ -189,6 +203,22 @@ class SelfConsistentField(unittest.TestCase):
         e_gpu4pyscf = converged_energy(self, sgx_gpu.sgx_gpu_fit(gpu4pyscf.scf.RHF(mol)))
         e_pyscf = converged_energy(self, sgx_gpu.sgx_gpu_fit(scf.RHF(mol)))
         self.assertLess(abs(e_gpu4pyscf - e_pyscf), ENERGY_TOL)
+
+    def test_incremental_builds_follow_rebuild_nsteps(self):
+        # Idea 6 (py2). A full water density matrix has elements near 2 (the O 1s
+        # function); the changes between SCF steps here stay below 1.
+        mol = build_molecule("water1_631gs")
+        energies = {}
+        for nsteps in (1, 5, 0):
+            with self.subTest(rebuild_nsteps=nsteps):
+                mf = sgx_gpu.sgx_gpu_fit(scf.RHF(mol))
+                mf.rebuild_nsteps = nsteps
+                energies[nsteps] = converged_energy(self, mf)
+                full_builds = [build.density_max > 1.0 for build in mf.with_sgx.k_builds]
+                expected = [i % nsteps == 0 if nsteps else i == 0 for i in range(len(full_builds))]
+                self.assertEqual(full_builds, expected)
+        self.assertLess(abs(energies[5] - energies[1]), ENERGY_TOL)
+        self.assertLess(abs(energies[0] - energies[1]), ENERGY_TOL)
 
     def test_fitting_twice_replaces_the_k_builder(self):
         mol = build_molecule("water1_631gs")

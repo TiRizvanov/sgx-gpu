@@ -6,6 +6,7 @@
 #include "sgx_lib.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
@@ -23,6 +24,7 @@ struct SgxContext {
     DeviceData gpu;
     cublasHandle_t cublas = nullptr;
     int device = 0;
+    bool has_built_k = false;  // d_Fmax holds a K build's screening input
 
     SgxContext() = default;
     SgxContext(const SgxContext &) = delete;
@@ -134,6 +136,10 @@ extern "C" int sgx_create(int nao, int nshells, const int *shells, const double 
         owned->pair_data = make_pair_data(sys);
         upload_system(sys, owned->pair_data, owned->gpu);
         CUBLAS_CHECK(cublasCreate(&owned->cublas));
+        // Idea 6 (py2): X depends on the basis and the grid only, so every
+        // sgx_build_k of the context reuses it. The wait reports a failed step 1 here.
+        eval_basis(owned->gpu);
+        CUDA_CHECK(cudaDeviceSynchronize());
         *context = owned.release();  // the caller owns it now, until sgx_destroy
     });
 }
@@ -142,6 +148,8 @@ extern "C" int sgx_build_k(SgxContext *context, int nao, const double *density, 
 {
     return guarded([&] {
         require(context != nullptr, "context is NULL");
+        // Until this build is complete, d_Fmax belongs to no build sgx_skipped_fraction may report.
+        context->has_built_k = false;
         require(nao == context->gpu.nao,
                 "nao is " + std::to_string(nao) + ", the context has " + std::to_string(context->gpu.nao));
         require(density != nullptr && k != nullptr, "density or k is NULL");
@@ -151,9 +159,41 @@ extern "C" int sgx_build_k(SgxContext *context, int nao, const double *density, 
         CUDA_CHECK(cudaGetDevice(&device));
         require(device == context->device, "the current CUDA device is " + std::to_string(device) +
                                                ", the context is on device " + std::to_string(context->device));
-        const StepTimes t = build_k(context->gpu, context->cublas, density, k);
+        // const StepTimes t = build_k(context->gpu, context->cublas, density, k);  // py1
+        const StepTimes t = build_k(context->gpu, context->cublas, density, k, BasisValues::reuse);
+        context->has_built_k = true;
         if (times != nullptr)
             *times = {t.upload, t.eval_basis, t.apply_density, t.contract_potential, t.build_k, t.download, t.total};
+    });
+}
+
+// The test of contract_potential_kernel (ideas 2 and 3) for every grid block
+// and shell pair, on the host, from the d_Fmax that the last build left.
+// std::fmax, not std::max: the kernel's max(double, double) is fmax, which
+// passes over a NaN.
+static double skipped_fraction(const SgxContext &context)
+{
+    const DeviceData &gpu = context.gpu;
+    const std::vector<ShellPair> &pairs = context.pair_data.pairs;
+    const int nblocks = grid_blocks(gpu.ngrid);
+    std::vector<double> h_Fmax((size_t)nblocks * gpu.nshells);
+    CUDA_CHECK(cudaMemcpy(h_Fmax.data(), gpu.d_Fmax, h_Fmax.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    size_t skipped = 0;
+    for (int b = 0; b < nblocks; ++b) {
+        const double *block_fmax = &h_Fmax[(size_t)b * gpu.nshells];
+        for (const ShellPair &pair : pairs)
+            if (pair.bound * std::fmax(block_fmax[pair.i], block_fmax[pair.j]) <= DENSITY_SCREEN_TAU)
+                ++skipped;
+    }
+    return pairs.empty() ? 0.0 : (double)skipped / ((double)nblocks * pairs.size());
+}
+
+extern "C" int sgx_skipped_fraction(const SgxContext *context, double *fraction)
+{
+    return guarded([&] {
+        require(context != nullptr && fraction != nullptr, "context or fraction is NULL");
+        require(context->has_built_k, "the context has not built a K yet");
+        *fraction = skipped_fraction(*context);
     });
 }
 

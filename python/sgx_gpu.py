@@ -19,6 +19,7 @@ The library is read from the repository root, or from $SGX_GPU_LIB.
 
 import ctypes
 import os
+from typing import NamedTuple
 
 import numpy as np
 from pyscf import gto, lib, scf
@@ -59,6 +60,8 @@ def library():
         so.sgx_build_k.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
                                    ctypes.POINTER(StepTimes)]
         so.sgx_build_k.restype = ctypes.c_int
+        so.sgx_skipped_fraction.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_double)]
+        so.sgx_skipped_fraction.restype = ctypes.c_int
         so.sgx_destroy.argtypes = [ctypes.c_void_p]
         so.sgx_destroy.restype = None
         so.sgx_last_error.argtypes = []
@@ -151,13 +154,27 @@ class _Context:
                                          _address(k, self.nao), ctypes.byref(times)))
         return times
 
+    def skipped_fraction(self):
+        """Share of the step 3 tasks that density screening skipped in the last build_k."""
+        fraction = ctypes.c_double()
+        _check(self._library.sgx_skipped_fraction(self._handle, ctypes.byref(fraction)))
+        return fraction.value
+
+
+class KBuild(NamedTuple):
+    """One K build of SGXGPU.get_k."""
+    times: StepTimes
+    density_max: float      # largest |element| of the Cartesian density matrix it was given
+    density: object = None  # that matrix as a numpy array, with SGXGPU.keep_densities
+
 
 class SGXGPU(lib.StreamObject):
     """Builds K for one molecule on one grid with libsgx_gpu.
 
     grids_level: the pyscf.sgx grid level (2 is PySCF's default and the level of data/).
     grid: (coords, weights) to use instead, e.g. data/<system>/grid.bin.
-    After every K build, its StepTimes are appended to k_builds.
+    Every K build appends a KBuild to k_builds; with keep_densities it holds the
+    density matrix too, for skipped_fraction after a timed run.
     """
 
     def __init__(self, mol, grids_level=2, grid=None):
@@ -166,6 +183,7 @@ class SGXGPU(lib.StreamObject):
         self.verbose = mol.verbose
         self.grids_level = grids_level
         self.grid = grid
+        self.keep_densities = False
         self.k_builds = []
         self._context = None
         self._cart2sph = None
@@ -223,10 +241,20 @@ class SGXGPU(lib.StreamObject):
                 # libsgx_gpu works on the default stream; d_cart may still be in flight on cupy's.
                 xp.cuda.get_current_stream().synchronize()
             times = self._context.build_k(d_cart, k_cart)
-            self.k_builds.append(times)
+            # self.k_builds.append(times)  # py1
+            density = (d_cart.get() if xp is not np else d_cart.copy()) if self.keep_densities else None
+            self.k_builds.append(KBuild(times, float(abs(d_cart).max()), density))
             logger.debug(self, "sgX GPU K build %.1f ms, step 3 %.1f ms", times.total, times.contract_potential)
             vk[i] = k_cart if c is None else c.T @ k_cart @ c
         return vk.reshape(shape)
+
+    def skipped_fraction(self, density):
+        """Share of step 3's (grid block, shell pair) tasks that density screening skips for
+        this Cartesian density matrix (a KBuild.density). Builds K again, outside any timing."""
+        self.build_if_stale()
+        density = np.ascontiguousarray(density, dtype=np.float64)
+        self._context.build_k(density, np.empty_like(density))
+        return self._context.skipped_fraction()
 
 
 def _exchange_scale(mol, omega, lr_factor, sr_factor):
@@ -268,7 +296,8 @@ class _SGXGPUSCF:
     """The class sgx_gpu_fit puts in front of the SCF class: K from with_sgx."""
 
     __name_mixin__ = "SGXGPU"
-    _keys = {"with_sgx"}
+    # _keys = {"with_sgx"}  # py1
+    _keys = {"with_sgx", "rebuild_nsteps"}
 
     def __init__(self, mf, with_sgx):
         self.__dict__.update(mf.__dict__)
@@ -276,15 +305,22 @@ class _SGXGPUSCF:
         self._eri = None
         self.with_sgx = with_sgx
         self._on_gpu4pyscf = _is_gpu4pyscf(mf)
+        # Idea 6 (py2): SCF steps from one K build of the full density matrix to
+        # the next; the steps in between build K(dm - dm_last) only. 1 builds every
+        # K from the full matrix (py1), 0 only the first. 5 is pyscf.sgx's default.
+        self.rebuild_nsteps = 5
+        self._steps_since_full_k = 0
 
     def build(self, mol=None, **kwargs):
         if mol is not None and mol is not self.with_sgx.mol:
             self.with_sgx.reset(mol)
         self.with_sgx.build_if_stale()
+        self._steps_since_full_k = 0
         return super().build(mol, **kwargs)
 
     def reset(self, mol=None):
         self.with_sgx.reset(mol)
+        self._steps_since_full_k = 0
         return super().reset(mol)
 
     def get_jk(self, mol=None, dm=None, hermi=1, with_j=True, with_k=True, omega=None):
@@ -324,6 +360,21 @@ class _SGXGPUSCF:
         return vk if scale == 1 else vk * scale
 
     def get_veff(self, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
-        # py1: every K from the full density matrix, as the sgx_gpu driver builds
-        # it. Building only the change dm - dm_last is idea 6 (py2).
-        return super().get_veff(mol, dm, None, None, hermi)
+        # py1: every K from the full density matrix, as the sgx_gpu driver builds it.
+        # return super().get_veff(mol, dm, None, None, hermi)
+        # Idea 6 (py2): given dm_last and vhf_last, the SCF class builds J and K of
+        # dm - dm_last only and adds them to vhf_last (its direct-SCF path). The
+        # change shrinks as the SCF converges, so density screening (ideas 2 and
+        # 3) skips more of step 3 every step. What screening drops adds up from
+        # step to step, so every rebuild_nsteps steps K starts again from the
+        # full density matrix, as in pyscf.sgx (_SGXHF.get_veff). With
+        # density-fitted J the SCF class always passes the full matrix (PySCF's
+        # density_fit turns direct_scf off; GPU4PySCF's ignores dm_last).
+        if dm_last is None or vhf_last is None or self._steps_since_full_k == 0:
+            dm_last = vhf_last = None
+            self._steps_since_full_k = 0
+        veff = super().get_veff(mol, dm, dm_last, vhf_last, hermi)
+        self._steps_since_full_k += 1
+        if 0 < self.rebuild_nsteps <= self._steps_since_full_k:
+            self._steps_since_full_k = 0
+        return veff

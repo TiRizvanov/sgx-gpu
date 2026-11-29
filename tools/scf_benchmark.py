@@ -1,14 +1,16 @@
 """Time a full SCF with K from libsgx_gpu (python/sgx_gpu.py), for log.txt.
 
 Usage (on a GPU node, after make libsgx_gpu.so):
-    OMP_NUM_THREADS=<cores> python tools/scf_benchmark.py water16_631gs [--xc B3LYP] [--gpu4pyscf] [--reference]
+    OMP_NUM_THREADS=<cores> python tools/scf_benchmark.py water16_631gs [--xc B3LYP] [--gpu4pyscf]
+        [--rebuild-nsteps N] [--screening] [--reference]
 
 Runs one SCF of the system (RHF, or RKS with --xc) with sgx_gpu_fit and prints the
-time of every K build. J and XC come from PySCF on the CPU, or with --gpu4pyscf from
-GPU4PySCF on the GPU. With --reference it also runs the same SCF with pyscf.sgx on
-the CPU (no overlap fitting, no P-junction screening, exact J: the algorithm of src/
-with PySCF's integral screening) and compares the energies. The last line is a
-RESULT_SCF line for log.txt.
+time of every K build and the largest element of the density matrix it got (the
+change dm - dm_last between full rebuilds, idea 6). J and XC come from PySCF on the
+CPU, or with --gpu4pyscf from GPU4PySCF on the GPU. With --reference it also runs
+the same SCF with pyscf.sgx on the CPU (no overlap fitting, no P-junction screening,
+exact J: the algorithm of src/ with PySCF's integral screening) and compares the
+energies. The last line is a RESULT_SCF line for log.txt.
 """
 
 import argparse
@@ -52,38 +54,59 @@ def main():
     parser.add_argument("--grid-level", type=int, default=2, help="pyscf.sgx grid level (default: 2)")
     parser.add_argument("--conv-tol", type=float, default=1e-10, help="SCF energy convergence (default: 1e-10)")
     parser.add_argument("--gpu4pyscf", action="store_true", help="a GPU4PySCF SCF object instead of a PySCF one")
+    parser.add_argument("--rebuild-nsteps", type=int,
+                        help="SCF steps between K builds from the full density, 1 for every step "
+                             "(default: sgx_gpu_fit's)")
+    parser.add_argument("--screening", action="store_true",
+                        help="after the timed SCF, the share of step 3 tasks each K build skipped")
     parser.add_argument("--reference", action="store_true", help="also run the SCF with pyscf.sgx on the CPU")
     args = parser.parse_args()
 
     mol = build_molecule(args.name)
     framework = "gpu4pyscf" if args.gpu4pyscf else "pyscf"
-    print(f"{args.name}: nao {mol.nao}, {args.xc} in {framework}, PySCF {pyscf.__version__}, "
-          f"{lib.num_threads()} CPU threads")
-
     mf = sgx_gpu.sgx_gpu_fit(make_scf(mol, args.xc, args.gpu4pyscf), grids_level=args.grid_level)
+    if args.rebuild_nsteps is not None:
+        mf.rebuild_nsteps = args.rebuild_nsteps
+    mf.with_sgx.keep_densities = args.screening
+    print(f"{args.name}: nao {mol.nao}, {args.xc} in {framework}, rebuild_nsteps {mf.rebuild_nsteps}, "
+          f"PySCF {pyscf.__version__}, {lib.num_threads()} CPU threads")
     start = time.perf_counter()
     mf.with_sgx.build()
     setup_ms = (time.perf_counter() - start) * 1000
     energy, scf_s = run_scf(mf, args.conv_tol)
 
     builds = mf.with_sgx.k_builds
-    print(f"sgx_gpu_fit: setup (grid, pair data, upload) {setup_ms:.1f} ms, SCF {scf_s:.2f} s, "
+    print(f"sgx_gpu_fit: setup (grid, pair data, upload, X) {setup_ms:.1f} ms, SCF {scf_s:.2f} s, "
           f"{mf.cycles} cycles, {len(builds)} K builds, E = {energy:.10f} Ha")
-    print("  build   total_ms   step3_ms")
-    for i, times in enumerate(builds):
-        print(f"  {i:5d} {times.total:10.1f} {times.contract_potential:10.1f}")
-    k_ms = sum(times.total for times in builds)
-    step3_ms = sum(times.contract_potential for times in builds)
+    # The skipped shares come from building each K again after the timed SCF.
+    skipped = [mf.with_sgx.skipped_fraction(build.density) for build in builds] if args.screening else None
+    # print("  build   total_ms   step3_ms")  # py1
+    # for i, times in enumerate(builds):
+    #     print(f"  {i:5d} {times.total:10.1f} {times.contract_potential:10.1f}")
+    # k_ms = sum(times.total for times in builds)
+    # step3_ms = sum(times.contract_potential for times in builds)
+    print("  build   total_ms   step3_ms    max|P|" + ("   skipped" if skipped else ""))
+    for i, build in enumerate(builds):
+        line = f"  {i:5d} {build.times.total:10.1f} {build.times.contract_potential:10.1f} {build.density_max:9.1e}"
+        print(line + (f" {skipped[i]:9.4f}" if skipped else ""))
+    k_ms = sum(build.times.total for build in builds)
+    step3_ms = sum(build.times.contract_potential for build in builds)
     print(f"  sum   {k_ms:10.1f} {step3_ms:10.1f}")
 
-    result = (f"RESULT_SCF {args.name} {args.xc} {framework} e_tot={energy:.10f} cycles={mf.cycles} "
-              f"k_builds={len(builds)} k_ms={k_ms:.1f} step3_ms={step3_ms:.1f} scf_s={scf_s:.2f}")
+    # py1:
+    # result = (f"RESULT_SCF {args.name} {args.xc} {framework} e_tot={energy:.10f} cycles={mf.cycles} "
+    #           f"k_builds={len(builds)} k_ms={k_ms:.1f} step3_ms={step3_ms:.1f} scf_s={scf_s:.2f}")
+    # --screening copies every density matrix inside the timed SCF, so its line says so.
+    result = (f"RESULT_SCF {args.name} {args.xc} {framework} rebuild={mf.rebuild_nsteps} e_tot={energy:.10f} "
+              f"cycles={mf.cycles} k_builds={len(builds)} k_ms={k_ms:.1f} step3_ms={step3_ms:.1f} "
+              f"setup_ms={setup_ms:.1f} scf_s={scf_s:.2f}" + (" screening" if args.screening else ""))
     passed = True
     if args.reference:
         ref = sgx.sgx_fit(make_scf(mol, args.xc), pjs=False)
         ref.with_df.fit_ovlp = False
         ref.with_df.direct_j = True
         ref.with_df.grids_level_i = ref.with_df.grids_level_f = args.grid_level
+        ref.rebuild_nsteps = mf.rebuild_nsteps  # the same SCF steps from full density matrices
         e_ref, ref_s = run_scf(ref, args.conv_tol)
         diff = energy - e_ref
         passed = abs(diff) <= ENERGY_TOL

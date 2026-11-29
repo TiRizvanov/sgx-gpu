@@ -114,11 +114,23 @@ void upload_system(const System &sys, const PairData &pair_data, DeviceData &gpu
 // on cleanup paths: returns the first error, or cudaSuccess.
 cudaError_t free_device(DeviceData &gpu) noexcept;
 
-// One K build, timed with CUDA events: upload the density, steps 1 to 4, K
-// symmetrized, download K. density and k are nao x nao, row-major, in host or
-// device memory: both copies use cudaMemcpyDefault, which tells the two apart
-// by the pointer (unified virtual addressing).
-StepTimes build_k(const DeviceData &gpu, cublasHandle_t cublas, const double *density, double *k);
+// Step 1: gpu.d_X[g][mu] = phi_mu(r_g).
+void eval_basis(const DeviceData &gpu);
+
+// Whether a K build runs step 1 or reuses gpu.d_X. X depends on the basis and
+// the grid only (idea 6): the Python library evaluates it once per context
+// (py2), while the sgx_gpu driver times it in every build, as up to py1, so
+// that its RESULT lines stay comparable.
+enum class BasisValues { evaluate, reuse };
+
+// One K build, timed with CUDA events: upload the density, steps 1 (unless
+// basis is reuse, after an eval_basis) to 4, K symmetrized, download K.
+// density and k are nao x nao, row-major, in host or device memory: both
+// copies use cudaMemcpyDefault, which tells the two apart by the pointer
+// (unified virtual addressing).
+// StepTimes build_k(const DeviceData &gpu, cublasHandle_t cublas, const double *density, double *k);  // py1
+StepTimes build_k(const DeviceData &gpu, cublasHandle_t cublas, const double *density, double *k,
+                  BasisValues basis);
 
 // Step 3 (contract_potential.cu): G[g][nu] = sum_sigma A_{nu sigma}(r_g) F[g][sigma].
 // gpu.d_G is zero on entry.

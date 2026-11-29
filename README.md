@@ -10,7 +10,7 @@ works and lists what can be skipped or simplified, measured on our systems.
 Status: reference data, a CPU reference, the GPU code with ideas 1 to 5 of
 [docs/optimization_ideas.md](docs/optimization_ideas.md) (v1 to v2f in
 `log.txt`), and a Python wrapper that runs it inside PySCF and GPU4PySCF SCF
-calculations (py1). Idea 6 needs the wrapper and comes next.
+calculations (py1) and reuses work between SCF iterations (idea 6, py2).
 
 ## Quick start
 
@@ -84,6 +84,19 @@ and the XC potential come from the SCF class. The same call takes a GPU4PySCF
 object (`gpu4pyscf.scf.RHF(mol)`), whose density matrices then stay on the
 GPU. s, p and d shells, Cartesian or spherical, Hartree-Fock and global
 hybrids; no range-separated exchange.
+
+Between SCF iterations (idea 6): the library evaluates the basis values X
+once per molecule, and the SCF builds only K of the change in the density,
+dm - dm_last, which density screening mostly skips near convergence. Every
+`mf.rebuild_nsteps` steps (default 5, as in `pyscf.sgx`) K is built from the
+full density again, so screening errors add up over at most that many steps;
+`mf.rebuild_nsteps = 1` builds every K from the full density. With
+density-fitted J (`mf.density_fit()`) the SCF class always passes the full
+density, so only the first part applies. With GPU4PySCF, an incremental SCF
+has energy noise of about 1e-10 Ha that does not come from K: its own
+exact-K SCF shows the same. At `conv_tol = 1e-10` it then needs about twice
+the cycles (`log.txt`, py2); keep GPU4PySCF's default `conv_tol` of 1e-9 or
+set `rebuild_nsteps = 1`.
 
 ```
 make libsgx_gpu.so
