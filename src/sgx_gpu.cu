@@ -67,7 +67,10 @@ constexpr int FMAX_MAX_THREADS = 512;
 // doubles the IEEE bit pattern read as an unsigned integer orders exactly like
 // the value, so a 64-bit integer max is an exact floating-point max (the
 // hardware has no atomicMax for double). A NaN in F (bits above +inf) wins
-// the maximum, so a broken F can never make step 3 skip work.
+// the maximum of its shell. Step 3 then still computes the pairs (i, i) of
+// that shell, but max(Fmax_i, Fmax_j) is fmax, which passes over a NaN, so a
+// pair (i, j) with i != j can be skipped. (Up to py2 this comment said a broken
+// F could never make step 3 skip work.)
 __global__ void __launch_bounds__(FMAX_MAX_THREADS)
     scale_rows_fmax_kernel(double *__restrict__ F, const double *__restrict__ grid, int ngrid, int nao,
                            const int *__restrict__ ao_shell, int nshells, double *__restrict__ Fmax)

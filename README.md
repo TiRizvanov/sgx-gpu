@@ -107,7 +107,9 @@ srun --gres=gpu:1 <python> tools/scf_benchmark.py water16_631gs --reference
 `tests/test_python.py` compares the wrapper's K with `k_ref.bin` on every
 system and its SCF energies with `pyscf.sgx` (tolerance 1e-8 Ha). The
 benchmark prints the time of every K build of one SCF and a `RESULT_SCF`
-line. The Python needs PySCF (`tools/requirements.txt`); for GPU4PySCF add
+line, at `conv_tol` 1e-9 (the default of both frameworks) unless `--conv-tol`
+says otherwise; its docstring says how to run the `pyscf.sgx` reference on
+larger systems. The Python needs PySCF (`tools/requirements.txt`); for GPU4PySCF add
 `pip install gpu4pyscf-cuda12x`, which brings CuPy. Without them the CuPy
 and GPU4PySCF tests are skipped.
 

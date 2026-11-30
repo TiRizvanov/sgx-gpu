@@ -11,6 +11,11 @@ CPU, or with --gpu4pyscf from GPU4PySCF on the GPU. With --reference it also run
 the same SCF with pyscf.sgx on the CPU (no overlap fitting, no P-junction screening,
 exact J: the algorithm of src/ with PySCF's integral screening) and compares the
 energies. The last line is a RESULT_SCF line for log.txt.
+
+pyscf.sgx 2.15 stops on an assert (sgx_jk.get_jk_favorj, i0 % BLKSIZE) when its grid
+needs more than one block of max_memory, that is when ngrid x nao x 32 bytes exceed it
+(water56 does at the default 4000 MB). For --reference there, raise it, e.g.
+PYSCF_MAX_MEMORY=200000 (MB).
 """
 
 import argparse
@@ -52,7 +57,9 @@ def main():
     parser.add_argument("name", help="system name, e.g. water16_631gs (tools/systems.py)")
     parser.add_argument("--xc", default="HF", help="HF for RHF, or a global hybrid such as B3LYP (default: HF)")
     parser.add_argument("--grid-level", type=int, default=2, help="pyscf.sgx grid level (default: 2)")
-    parser.add_argument("--conv-tol", type=float, default=1e-10, help="SCF energy convergence (default: 1e-10)")
+    # parser.add_argument("--conv-tol", type=float, default=1e-10, ...)  # py1, py2: tighter than both frameworks
+    parser.add_argument("--conv-tol", type=float, default=1e-9,
+                        help="SCF energy convergence (default: 1e-9, PySCF's and GPU4PySCF's)")
     parser.add_argument("--gpu4pyscf", action="store_true", help="a GPU4PySCF SCF object instead of a PySCF one")
     parser.add_argument("--rebuild-nsteps", type=int,
                         help="SCF steps between K builds from the full density, 1 for every step "
@@ -96,10 +103,15 @@ def main():
     # py1:
     # result = (f"RESULT_SCF {args.name} {args.xc} {framework} e_tot={energy:.10f} cycles={mf.cycles} "
     #           f"k_builds={len(builds)} k_ms={k_ms:.1f} step3_ms={step3_ms:.1f} scf_s={scf_s:.2f}")
+    # py2 (without conv_tol, which the py1 and py2 lines of log.txt ran at 1e-10 unless they say otherwise):
+    # result = (f"RESULT_SCF {args.name} {args.xc} {framework} rebuild={mf.rebuild_nsteps} e_tot={energy:.10f} "
+    #           f"cycles={mf.cycles} k_builds={len(builds)} k_ms={k_ms:.1f} step3_ms={step3_ms:.1f} "
+    #           f"setup_ms={setup_ms:.1f} scf_s={scf_s:.2f}" + (" screening" if args.screening else ""))
     # --screening copies every density matrix inside the timed SCF, so its line says so.
-    result = (f"RESULT_SCF {args.name} {args.xc} {framework} rebuild={mf.rebuild_nsteps} e_tot={energy:.10f} "
-              f"cycles={mf.cycles} k_builds={len(builds)} k_ms={k_ms:.1f} step3_ms={step3_ms:.1f} "
-              f"setup_ms={setup_ms:.1f} scf_s={scf_s:.2f}" + (" screening" if args.screening else ""))
+    result = (f"RESULT_SCF {args.name} {args.xc} {framework} rebuild={mf.rebuild_nsteps} conv_tol={args.conv_tol:g} "
+              f"e_tot={energy:.10f} cycles={mf.cycles} k_builds={len(builds)} k_ms={k_ms:.1f} "
+              f"step3_ms={step3_ms:.1f} setup_ms={setup_ms:.1f} scf_s={scf_s:.2f}"
+              + (" screening" if args.screening else ""))
     passed = True
     if args.reference:
         ref = sgx.sgx_fit(make_scf(mol, args.xc), pjs=False)
