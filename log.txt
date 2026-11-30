@@ -60,3 +60,10 @@ references: docs/optimization_ideas.md ideas 2 and 3; pyscf/sgx/sgx.py and sgx_j
 RESULT water4_631gs total_ms=19.759 step3_ms=18.690 max_err=1.47e-13 PASS
 RESULT water16_631gs total_ms=1315.592 step3_ms=1286.789 max_err=9.60e-13 PASS
 v2e on v100: step 3 water16 1646.429 -> 1286.789 ms (1.28x faster), water4 20.911 -> 18.690 ms (1.12x faster), water1 unchanged, max_err water16 5.86e-14 -> 9.60e-13, water4 3.02e-14 -> 1.47e-13, water1 unchanged; nsys per kernel on water16 (ms) ss 644.1 ps 409.6 ds 190.1 pp 62.9 dp 56.3 dd 14.0; ptxas dd 254 registers, dp 166 registers, ds 82 registers, pp 96 registers, ps 72 registers, ss 48 registers, no barriers or stack frame for all kernels, so notable speedups in ss ps and ds cases but minor speedups in other cases; uses fmax determined per block rather than for the entire shell, matches calculation of d_Fmax in v2e; all four systems PASS; kept
+
+commit 03359cd8efe96c7c1145429f88dc5ed58eb4e104
+v2g: proposal step v4 compaction: cub::DeviceSelect::If collects, per class, the (pair, grid block) tasks that pass the idea 2 test into d_tasks, and step 3 launches one block per surviving task instead of one per (grid block, pair) with an early exit; plus a tau sweep (1e-14 to 1e-10, v2f vs v2g, tau changed only in experiment copies; the code keeps 1e-14)
+references: project proposal, optimization plan step v4; docs/optimization_ideas.md ideas 2 and 3; CUB DeviceSelect documentation; docs/compaction_tau_sweep.md (sweep and per-kernel results)
+RESULT water4_631gs total_ms=20.446 step3_ms=19.347 max_err=1.47e-13 PASS
+RESULT water16_631gs total_ms=1311.264 step3_ms=1282.678 max_err=9.60e-13 PASS
+v2f in the same job: water4 step3_ms=19.983, water16 step3_ms=1285.786; same tasks as v2f (8237189 of 9737835 kept on water16) and the same max_err; compaction is 0.2 to 1.3 percent faster on water16 depending on tau and up to 0.1 ms slower on the water1 systems; compute-sanitizer memcheck and initcheck clean on water1_631gs and water4_631gs; all four systems PASS; see docs/compaction_tau_sweep.md for more details.
