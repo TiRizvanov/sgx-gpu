@@ -157,6 +157,11 @@ the difference shrinks as the calculation converges, so density screening
 (idea 2) skips more every iteration. This applies once the wrapper runs a
 full SCF.
 
+The wrapper does both (py2 in `log.txt`): `sgx_create` in `src/sgx_lib.cu`
+evaluates X once, and `get_veff` in `python/sgx_gpu.py` passes the change of
+the density to the SCF class's own incremental path, with a full rebuild
+every `rebuild_nsteps` steps as in `pyscf.sgx`.
+
 ## Not recommended without discussion
 
 - Lower precision. FP32 runs at twice the FP64 rate on the V100, but it

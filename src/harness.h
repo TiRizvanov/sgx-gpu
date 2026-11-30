@@ -1,5 +1,6 @@
 // Command-line options, timing table and correctness check shared by the
-// CPU driver (sgx_cpu.cpp) and the GPU driver (sgx_gpu.cu).
+// CPU driver (sgx_cpu.cpp) and the GPU driver (sgx_gpu_main.cu; sgx_gpu.cu
+// until py1).
 #pragma once
 
 #include <string>
