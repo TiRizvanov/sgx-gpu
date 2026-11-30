@@ -103,6 +103,15 @@ struct DeviceData {
     // the test gives the same answer for every thread of the block.
     int *d_ao_shell = nullptr;    // nao: the shell of each basis function
     double *d_Fmax = nullptr;     // grid_blocks(ngrid) x nshells
+    // Proposal step v4 (compaction, contract_potential.cu): the step 3 tasks
+    // that pass the idea 2 test, task = p * grid_blocks(ngrid) + b for pair p
+    // of a class (counted from the class's first pair) on grid block b. Class
+    // c's tasks start at d_tasks + class_offset[c] * grid_blocks(ngrid).
+    int *d_tasks = nullptr;              // npairs * grid_blocks(ngrid)
+    int *d_task_count = nullptr;         // NPAIR_CLASSES, surviving tasks per class
+    int *h_task_count = nullptr;         // host copy, refreshed by every contract_potential call
+    void *d_select_temp = nullptr;       // CUB scratch for cub::DeviceSelect::If
+    size_t select_temp_bytes = 0;
 };
 
 // Copies basis, grid and pair data to the GPU and allocates the work arrays,
@@ -135,3 +144,11 @@ StepTimes build_k(const DeviceData &gpu, cublasHandle_t cublas, const double *de
 // Step 3 (contract_potential.cu): G[g][nu] = sum_sigma A_{nu sigma}(r_g) F[g][sigma].
 // gpu.d_G is zero on entry.
 void contract_potential(const DeviceData &gpu);
+
+// Proposal step v4 (contract_potential.cu): allocate d_tasks, the counts and
+// CUB's scratch once per system (after class_offset and the sizes are set; on
+// a failure part-way free_device releases what was allocated), and print the
+// tasks kept by the last contract_potential call. free_device frees them.
+void setup_step3(DeviceData &gpu);
+// void free_step3(DeviceData &gpu);  // v2g, folded into free_device, which must not throw
+void print_step3_screening(const DeviceData &gpu);

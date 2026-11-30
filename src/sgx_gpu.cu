@@ -200,6 +200,7 @@ void upload_system(const System &sys, const PairData &pair_data, DeviceData &gpu
     device_alloc(gpu.d_F, grid_elements);
     device_alloc(gpu.d_G, grid_elements);
     device_alloc(gpu.d_K, k_elements);
+    setup_step3(gpu);  // proposal step v4: task list and CUB scratch
 }
 
 // v2f:
@@ -212,7 +213,8 @@ cudaError_t free_device(DeviceData &gpu) noexcept
 {
     void *d_arrays[] = {gpu.d_shells, gpu.d_exponents, gpu.d_coefficients, gpu.d_pairs, gpu.d_prims,
                         gpu.d_hermite_E, gpu.d_grid, gpu.d_density, gpu.d_X, gpu.d_F,
-                        gpu.d_G, gpu.d_K, gpu.d_ao_shell, gpu.d_Fmax};
+                        gpu.d_G, gpu.d_K, gpu.d_ao_shell, gpu.d_Fmax,
+                        gpu.d_tasks, gpu.d_task_count, gpu.d_select_temp};  // the last 3: v2g
     cudaError_t first_error = cudaSuccess;
     // cudaFree(nullptr) does nothing, so a part-filled DeviceData is freed the same way.
     for (void *d_array : d_arrays) {
@@ -220,6 +222,8 @@ cudaError_t free_device(DeviceData &gpu) noexcept
         if (first_error == cudaSuccess)
             first_error = err;
     }
+    // v2g's free_step3, folded in here because free_device must not throw (py1).
+    delete[] gpu.h_task_count;
     gpu = DeviceData();
     return first_error;
 }

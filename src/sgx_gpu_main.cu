@@ -106,6 +106,8 @@ static int run_builds(const Options &opt)
             fprintf(stderr, "Correctness check failed on run %d of %d\n", run + 1, opt.repeats);
             break;
         }
+        if (run == 0)
+            print_step3_screening(gpu);  // proposal step v4
         if (!check_fmax(sys, gpu, run == 0)) {
             fprintf(stderr, "d_Fmax check failed on run %d of %d\n", run + 1, opt.repeats);
             fmax_pass = false;
