@@ -164,6 +164,7 @@ static DeviceData upload_system(const System &sys, const PairData &pair_data)
     CUDA_CHECK(cudaMalloc((void **)&gpu.d_F, grid_bytes));
     CUDA_CHECK(cudaMalloc((void **)&gpu.d_G, grid_bytes));
     CUDA_CHECK(cudaMalloc((void **)&gpu.d_K, k_bytes));
+    setup_step3(gpu);  // proposal step v4: task list and CUB scratch
     return gpu;
 }
 
@@ -183,6 +184,7 @@ static void free_device(DeviceData &gpu)
     CUDA_CHECK(cudaFree(gpu.d_K));
     CUDA_CHECK(cudaFree(gpu.d_ao_shell));
     CUDA_CHECK(cudaFree(gpu.d_Fmax));
+    free_step3(gpu);
 }
 
 static double elapsed_ms(cudaEvent_t from, cudaEvent_t to)
@@ -353,6 +355,8 @@ int main(int argc, char **argv)
             fprintf(stderr, "Correctness check failed on run %d of %d\n", run + 1, opt.repeats);
             break;
         }
+        if (run == 0)
+            print_step3_screening(gpu);  // proposal step v4
         if (!check_fmax(sys, gpu, run == 0)) {
             fprintf(stderr, "d_Fmax check failed on run %d of %d\n", run + 1, opt.repeats);
             fmax_pass = false;
