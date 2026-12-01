@@ -108,8 +108,9 @@ srun --gres=gpu:1 <python> tools/scf_benchmark.py water16_631gs --reference
 system and its SCF energies with `pyscf.sgx` (tolerance 1e-8 Ha). The
 benchmark prints the time of every K build of one SCF and a `RESULT_SCF`
 line, at `conv_tol` 1e-9 (the default of both frameworks) unless `--conv-tol`
-says otherwise; its docstring says how to run the `pyscf.sgx` reference on
-larger systems. The Python needs PySCF (`tools/requirements.txt`); for GPU4PySCF add
+says otherwise, with the peak host memory of the process (`host_peak_gib`);
+`--cpu-only` runs only the `pyscf.sgx` reference, in a process of its own. Its
+docstring says how to run the `pyscf.sgx` reference on larger systems. The Python needs PySCF (`tools/requirements.txt`); for GPU4PySCF add
 `pip install gpu4pyscf-cuda12x`, which brings CuPy. Without them the CuPy
 and GPU4PySCF tests are skipped.
 
@@ -130,6 +131,7 @@ src/sgx_gpu_main.cu       sgx_gpu: the driver (data/ files, repeated builds, che
 src/sgx_lib.h, .cu        libsgx_gpu.so: C API of the pipeline for Python
 python/sgx_gpu.py         ctypes wrapper: sgx_gpu_fit(mf) for PySCF and GPU4PySCF
 tools/                    PySCF scripts: export systems, CPU timings, work estimate, SCF benchmark
+tools/structures/         molecules read from xyz files (chignolin, PDB 1UAO)
 scripts/                  Slurm jobs: run every system, profile one, Python tests and SCF benchmark
 data/                     exported test systems
 log.txt                   optimization log, one entry per version
@@ -178,7 +180,10 @@ python3 -m venv .venv
 ```
 
 Names are `water<N>_<basis>`, basis one of `sto3g`, `631gs`, `ccpvdz`,
-`def2svp` (`tools/systems.py`). Exporting `water16_631gs` took 3.5 minutes on
+`def2svp` (`tools/systems.py`), or `<molecule>_<basis>` for a molecule of
+`STRUCTURES` there: `chignolin_631gs` is the 10-residue protein chignolin
+(PDB 1UAO, model 1, 138 atoms with hydrogens, charge -2), used for the SCF
+benchmark. Exporting `water16_631gs` took 3.5 minutes on
 one core, most of it for the reference `K`; that cost grows with grid points
 times shell pairs. The v1 GPU driver keeps `X`, `F` and `G` for the whole
 grid in GPU memory (the size is printed at startup).
