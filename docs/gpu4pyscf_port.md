@@ -6,9 +6,9 @@ pyscf/gpu4pyscf master 9cb99738. Three commits, not pushed:
 
 | Commit | Content |
 |---|---|
-| e5a2b998 | `gpu4pyscf/lib/sgx/`: libsgx, the kernels, and its line in `lib/CMakeLists.txt` |
-| b255f9c4 | `gpu4pyscf/sgx/`: `sgx_fit`, `SGX`, the SCF mixin, and `tests/test_sgx.py` |
-| 98e3099f | `examples/47-sgx.py` |
+| cd89971d | `gpu4pyscf/lib/sgx/`: libsgx, the kernels, and its line in `lib/CMakeLists.txt` |
+| eefc2672 | `gpu4pyscf/sgx/`: `sgx_fit`, `SGX`, the SCF mixin, and `tests/test_sgx.py` |
+| 665df93a | `examples/47-sgx.py` |
 
 ## What changed on the way
 
