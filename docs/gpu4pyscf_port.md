@@ -75,10 +75,9 @@ frame or spill in any kernel; dd 255, dp 162, ds 82, pp 96, ps 69, ss 47 registe
 - HIP and SYCL builds were not compiled or run: no such GPU or toolchain here.
 - The grid is built on the CPU by pyscf.sgx.
 
-## Before the PR (the owner's decisions)
+## Before the PR
 
-- Consent of the other four authors of the CS599 repository to contribute code
-  derived from it.
-- License: this repository has no LICENSE file; GPU4PySCF is Apache-2.0, and the
-  new files carry its header ("Copyright 2026 The PySCF Developers").
-- The commits use the local git identity; check its e-mail before pushing.
+- The other authors of the CS599 repository agreed (2026-12-14) that the code
+  goes into GPU4PySCF under its license.
+- License: Apache-2.0, as GPU4PySCF; the new files carry its header
+  ("Copyright 2026 The PySCF Developers").
